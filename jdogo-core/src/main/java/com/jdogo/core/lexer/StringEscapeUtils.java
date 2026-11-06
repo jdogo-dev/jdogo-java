@@ -16,6 +16,7 @@ public final class StringEscapeUtils {
                 case '\\' -> sb.append("\\\\");
                 case '"' -> sb.append("\\\"");
                 case '|' -> sb.append("\\|");
+                case ',' -> sb.append("\\,");
                 case '!' -> sb.append("\\!");
                 case '\n' -> sb.append("\\n");
                 case '\r' -> sb.append("\\r");
@@ -40,6 +41,7 @@ public final class StringEscapeUtils {
                 case '\\' -> writer.write("\\\\");
                 case '"' -> writer.write("\\\"");
                 case '|' -> writer.write("\\|");
+                case ',' -> writer.write("\\,");
                 case '!' -> writer.write("\\!");
                 case '\n' -> writer.write("\\n");
                 case '\r' -> writer.write("\\r");
@@ -70,6 +72,7 @@ public final class StringEscapeUtils {
                     case '\\' -> { sb.append('\\'); i += 2; }
                     case '"' -> { sb.append('"'); i += 2; }
                     case '|' -> { sb.append('|'); i += 2; }
+                    case ',' -> { sb.append(','); i += 2; }
                     case '!' -> { sb.append('!'); i += 2; }
                     case 'n' -> { sb.append('\n'); i += 2; }
                     case 'r' -> { sb.append('\r'); i += 2; }
