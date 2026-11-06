@@ -43,12 +43,18 @@ public class JDogoCoreMapper implements JDogoMapper {
     @Override
     public <T> T decode(String payload, Class<T> type) {
         if (payload == null || payload.isBlank()) return null;
+        if ((long) payload.length() * 2 > config.getMaxPayloadBytes()) {
+            throw new JDogoDeserializationException("Payload size exceeds maximum allowed bytes: " + ((long) payload.length() * 2) + " > " + config.getMaxPayloadBytes());
+        }
         return read(new StringReader(payload), type);
     }
 
     @Override
     public <T> T decode(String payload, TypeReference<T> typeReference) {
         if (payload == null || payload.isBlank()) return null;
+        if ((long) payload.length() * 2 > config.getMaxPayloadBytes()) {
+            throw new JDogoDeserializationException("Payload size exceeds maximum allowed bytes: " + ((long) payload.length() * 2) + " > " + config.getMaxPayloadBytes());
+        }
         return read(new StringReader(payload), typeReference);
     }
 
@@ -99,9 +105,12 @@ public class JDogoCoreMapper implements JDogoMapper {
     }
 
     private <T> T readInternal(Reader reader, Class<T> type, Type genericType) {
+        validateTypeAllowed(type);
         try {
+            // Enforce maxPayloadBytes on the reader
+            Reader boundedReader = new BoundedReader(reader, config.getMaxPayloadBytes());
             // Buffer the reader slightly to sniff format if needed
-            BufferedReader bufferedReader = (reader instanceof BufferedReader br) ? br : new BufferedReader(reader);
+            BufferedReader bufferedReader = (boundedReader instanceof BufferedReader br) ? br : new BufferedReader(boundedReader);
             bufferedReader.mark(1024);
             char[] headerBuf = new char[256];
             int readCount = bufferedReader.read(headerBuf);
@@ -130,7 +139,59 @@ public class JDogoCoreMapper implements JDogoMapper {
         }
     }
 
+    private void validateTypeAllowed(Class<?> clazz) {
+        if (clazz == null) return;
+        if (clazz.isPrimitive() || clazz.isArray()) {
+            Class<?> comp = clazz.isArray() ? clazz.getComponentType() : clazz;
+            if (comp.isPrimitive()) return;
+            clazz = comp;
+        }
+        String className = clazz.getName();
+        boolean allowed = false;
+        for (String prefix : config.getAllowedPolymorphicPrefixes()) {
+            if (className.startsWith(prefix)) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            throw new JDogoDeserializationException("Target class is not permitted by polymorphic security allowlist: " + className);
+        }
+    }
+
+    private static class BoundedReader extends FilterReader {
+        private final long maxChars;
+        private long totalChars = 0;
+
+        protected BoundedReader(Reader in, long maxBytes) {
+            super(in);
+            this.maxChars = maxBytes / 2;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int c = super.read();
+            if (c != -1 && ++totalChars > maxChars) {
+                throw new IOException("Payload byte limit exceeded: > " + (maxChars * 2) + " bytes");
+            }
+            return c;
+        }
+
+        @Override
+        public int read(char[] cbuf, int off, int len) throws IOException {
+            int n = super.read(cbuf, off, len);
+            if (n > 0) {
+                totalChars += n;
+                if (totalChars > maxChars) {
+                    throw new IOException("Payload byte limit exceeded: > " + (maxChars * 2) + " bytes");
+                }
+            }
+            return n;
+        }
+    }
+
     private FormatMode detectOrGetMode(Object value) {
+
         return config.getFormatMode();
     }
 

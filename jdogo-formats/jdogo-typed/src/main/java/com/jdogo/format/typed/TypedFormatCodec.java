@@ -167,8 +167,12 @@ public class TypedFormatCodec implements FormatCodec {
         }
 
         if (BuiltInCodecs.isScalar(val.getClass())) {
-            String str = BuiltInCodecs.formatScalar(val);
-            writer.write(StringEscapeUtils.escape(str));
+            if (val instanceof String s && s.isEmpty() && depth > 1) {
+                writer.write("\"\"");
+            } else {
+                String str = BuiltInCodecs.formatScalar(val);
+                writer.write(StringEscapeUtils.escape(str));
+            }
         } else if (val instanceof Collection<?> coll) {
             writer.write("[");
             int i = 0;
@@ -262,7 +266,7 @@ public class TypedFormatCodec implements FormatCodec {
         if (isListExpected) {
             List<Object> resultList = new ArrayList<>();
             for (String row : rows) {
-                resultList.add(parseRow(row, fieldNames, itemClass));
+                resultList.add(parseRow(row, fieldNames, itemClass, config));
             }
             if (type.isArray()) {
                 Object array = Array.newInstance(itemClass, resultList.size());
@@ -277,11 +281,11 @@ public class TypedFormatCodec implements FormatCodec {
             return (T) resultList;
         } else {
             String row = rows.isEmpty() ? "" : rows.get(0);
-            return (T) parseRow(row, fieldNames, type);
+            return (T) parseRow(row, fieldNames, type, config);
         }
     }
 
-    private Object parseRow(String row, String[] fieldNames, Class<?> targetClass) throws Exception {
+    private Object parseRow(String row, String[] fieldNames, Class<?> targetClass, JDogoConfig config) throws Exception {
         if (row.isBlank() || "null".equals(row)) return null;
         List<String> values = splitRow(row);
         ClassDescriptor desc = ClassIntrospector.describe(targetClass);
@@ -295,7 +299,7 @@ public class TypedFormatCodec implements FormatCodec {
                 String propName = props.get(i).name();
                 int idx = findFieldIndex(fieldNames, propName);
                 if (idx != -1 && idx < values.size()) {
-                    args[i] = parseFieldValue(values.get(idx), compTypes[i], props.get(i).genericType());
+                    args[i] = parseFieldValue(values.get(idx), compTypes[i], props.get(i).genericType(), config, 1);
                 } else {
                     args[i] = defaultValue(compTypes[i]);
                 }
@@ -307,7 +311,7 @@ public class TypedFormatCodec implements FormatCodec {
                 String name = fieldNames[i];
                 PropertyDescriptor prop = desc.getProperty(name);
                 if (prop != null && prop.setter() != null) {
-                    Object parsedVal = parseFieldValue(values.get(i), prop.type(), prop.genericType());
+                    Object parsedVal = parseFieldValue(values.get(i), prop.type(), prop.genericType(), config, 1);
                     prop.set(instance, parsedVal);
                 }
             }
@@ -315,32 +319,43 @@ public class TypedFormatCodec implements FormatCodec {
         }
     }
 
-    private Object parseFieldValue(String raw, Class<?> type, Type genericType) throws Exception {
-        if (raw == null || raw.isEmpty() || "~".equals(raw) || "null".equals(raw)) {
+    private Object parseFieldValue(String raw, Class<?> type, Type genericType, JDogoConfig config, int depth) throws Exception {
+        if (depth > config.getMaxDepth()) {
+            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+        }
+        if (raw == null || "~".equals(raw) || "null".equals(raw)) {
             return defaultValue(type);
+        }
+        if (raw.isEmpty() || "\"\"".equals(raw)) {
+            if (type == String.class || type == Object.class) {
+                return "";
+            }
+            return defaultValue(type);
+        }
+
+        if (Map.class.isAssignableFrom(type)) {
+            return parseMap(raw, genericType, config, depth);
+        }
+
+        if (List.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray() || (type == Object.class && raw.startsWith("["))) {
+            return parseList(raw, type, genericType, config, depth);
         }
 
         if (BuiltInCodecs.isScalar(type)) {
             return BuiltInCodecs.parseScalar(StringEscapeUtils.unescape(raw), type);
         }
 
-        if (raw.startsWith("{") && raw.endsWith("}")) {
-            if (Map.class.isAssignableFrom(type)) {
-                return parseMap(raw, genericType);
-            } else {
-                return parseNestedObject(raw, type);
-            }
-        }
-
-        if (raw.startsWith("[") && raw.endsWith("]")) {
-            return parseList(raw, type, genericType);
+        if (raw.startsWith("{")) {
+            return parseNestedObject(raw, type, config, depth);
         }
 
         return BuiltInCodecs.parseScalar(StringEscapeUtils.unescape(raw), type);
     }
 
-    private Object parseNestedObject(String raw, Class<?> type) throws Exception {
-        String inner = raw.substring(1, raw.length() - 1);
+    private Object parseNestedObject(String raw, Class<?> type, JDogoConfig config, int depth) throws Exception {
+        String inner = (raw.startsWith("{") && raw.endsWith("}"))
+                ? raw.substring(1, raw.length() - 1)
+                : (raw.startsWith("{") ? raw.substring(1) : raw);
         if (inner.isBlank()) return null;
         ClassDescriptor desc = ClassIntrospector.describe(type);
 
@@ -358,7 +373,7 @@ public class TypedFormatCodec implements FormatCodec {
             List<PropertyDescriptor> props = desc.getProperties();
             for (int i = 0; i < compTypes.length; i++) {
                 String valStr = kv.get(props.get(i).name());
-                args[i] = valStr != null ? parseFieldValue(valStr, compTypes[i], props.get(i).genericType()) : defaultValue(compTypes[i]);
+                args[i] = valStr != null ? parseFieldValue(valStr, compTypes[i], props.get(i).genericType(), config, depth + 1) : defaultValue(compTypes[i]);
             }
             return desc.newInstance(args);
         } else {
@@ -366,7 +381,7 @@ public class TypedFormatCodec implements FormatCodec {
             for (Map.Entry<String, String> e : kv.entrySet()) {
                 PropertyDescriptor prop = desc.getProperty(e.getKey());
                 if (prop != null && prop.setter() != null) {
-                    Object parsed = parseFieldValue(e.getValue(), prop.type(), prop.genericType());
+                    Object parsed = parseFieldValue(e.getValue(), prop.type(), prop.genericType(), config, depth + 1);
                     prop.set(instance, parsed);
                 }
             }
@@ -374,15 +389,17 @@ public class TypedFormatCodec implements FormatCodec {
         }
     }
 
-    private Object parseList(String raw, Class<?> type, Type genericType) throws Exception {
-        String inner = raw.substring(1, raw.length() - 1);
+    private Object parseList(String raw, Class<?> type, Type genericType, JDogoConfig config, int depth) throws Exception {
+        String inner = (raw.startsWith("[") && raw.endsWith("]"))
+                ? raw.substring(1, raw.length() - 1)
+                : (raw.startsWith("[") ? raw.substring(1) : raw);
         if (inner.isBlank()) return new ArrayList<>();
 
         Class<?> itemClass = resolveItemClass(type, genericType);
         List<String> tokens = splitNested(inner, ',');
         List<Object> items = new ArrayList<>();
         for (String tok : tokens) {
-            items.add(parseFieldValue(tok.trim(), itemClass, itemClass));
+            items.add(parseFieldValue(tok, itemClass, itemClass, config, depth + 1));
         }
 
         if (type.isArray()) {
@@ -396,8 +413,10 @@ public class TypedFormatCodec implements FormatCodec {
         return items;
     }
 
-    private Map<Object, Object> parseMap(String raw, Type genericType) throws Exception {
-        String inner = raw.substring(1, raw.length() - 1);
+    private Map<Object, Object> parseMap(String raw, Type genericType, JDogoConfig config, int depth) throws Exception {
+        String inner = (raw.startsWith("{") && raw.endsWith("}"))
+                ? raw.substring(1, raw.length() - 1)
+                : (raw.startsWith("{") ? raw.substring(1) : raw);
         Map<Object, Object> map = new LinkedHashMap<>();
         if (inner.isBlank()) return map;
 
@@ -416,7 +435,7 @@ public class TypedFormatCodec implements FormatCodec {
                 String kStr = pair.substring(0, eq).trim();
                 String vStr = pair.substring(eq + 1).trim();
                 Object key = BuiltInCodecs.parseScalar(StringEscapeUtils.unescape(kStr), keyClass);
-                Object val = parseFieldValue(vStr, valClass, valClass);
+                Object val = parseFieldValue(vStr, valClass, valClass, config, depth + 1);
                 map.put(key, val);
             }
         }
