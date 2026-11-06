@@ -1,0 +1,31 @@
+package com.jdogo.schema;
+
+public enum FieldType {
+    BYTE,
+    SHORT,
+    INT32,
+    INT64,
+    FLOAT,
+    DOUBLE,
+    BOOLEAN,
+    CHAR,
+    STRING,
+    BIG_INTEGER,
+    BIG_DECIMAL,
+    UUID,
+    INSTANT,
+    LOCAL_DATE,
+    LOCAL_TIME,
+    LOCAL_DATE_TIME,
+    OFFSET_DATE_TIME,
+    ZONED_DATE_TIME,
+    DURATION,
+    BYTES,
+    ENUM,
+    OBJECT,
+    RECORD,
+    LIST,
+    SET,
+    MAP,
+    POLYMORPHIC
+}
