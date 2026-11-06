@@ -20,6 +20,10 @@
             <artifactId>jdogo-api</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.jdogo</groupId>
+            <artifactId>jdogo-schema</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
         </dependency>
