@@ -18,5 +18,6 @@
         <module>jdogo-spring-boot-starter</module>
         <module>jdogo-spring-ai</module>
         <module>jdogo-mcp</module>
+        <module>jdogo-jackson</module>
     </modules>
 </project>
