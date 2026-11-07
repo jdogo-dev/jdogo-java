@@ -13,6 +13,38 @@
     <description>JDogo 2.0 - Schema-aware serialization and AI context exchange ecosystem</description>
     <url>https://github.com/khaledmos3ad/jdogo</url>
 
+    <licenses>
+        <license>
+            <name>The Apache Software License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <id>khaledmos3ad</id>
+            <name>Khaled Mosad</name>
+            <email>khaled.mos3ad.mohamed@gmail.com</email>
+            <roles>
+                <role>Author</role>
+                <role>Lead Architect</role>
+            </roles>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:git://github.com/khaledmos3ad/jdogo.git</connection>
+        <developerConnection>scm:git:ssh://github.com:khaledmos3ad/jdogo.git</developerConnection>
+        <url>https://github.com/khaledmos3ad/jdogo</url>
+        <tag>HEAD</tag>
+    </scm>
+
+    <issueManagement>
+        <system>GitHub Issues</system>
+        <url>https://github.com/khaledmos3ad/jdogo/issues</url>
+    </issueManagement>
+
     <modules>
         <module>jdogo-api</module>
         <module>jdogo-core</module>
@@ -177,6 +209,35 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <version>3.3.0</version>
+                <executions>
+                    <execution>
+                        <id>attach-sources</id>
+                        <goals>
+                            <goal>jar-no-fork</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>3.6.3</version>
+                <configuration>
+                    <doclint>none</doclint>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
