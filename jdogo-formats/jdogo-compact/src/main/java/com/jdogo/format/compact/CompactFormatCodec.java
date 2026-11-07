@@ -89,6 +89,41 @@ public class CompactFormatCodec implements FormatCodec {
             return;
         }
 
+        if (first instanceof Map<?, ?>) {
+            Set<String> keys = new LinkedHashSet<>();
+            for (Object item : coll) {
+                if (item instanceof Map<?, ?> m) {
+                    for (Object k : m.keySet()) {
+                        keys.add(String.valueOf(k));
+                    }
+                }
+            }
+            List<String> keyList = new ArrayList<>(keys);
+            writer.write("@");
+            for (int i = 0; i < keyList.size(); i++) {
+                if (i > 0) writer.write(",");
+                writer.write(keyList.get(i));
+            }
+            writer.write("\n");
+
+            int rowIndex = 0;
+            for (Object item : coll) {
+                if (rowIndex++ > 0) writer.write("\n");
+                if (item == null) {
+                    writer.write("null");
+                    continue;
+                }
+                if (item instanceof Map<?, ?> m) {
+                    for (int i = 0; i < keyList.size(); i++) {
+                        if (i > 0) writer.write("|");
+                        Object val = m.get(keyList.get(i));
+                        writeValue(val, writer, config, refTracker, 1);
+                    }
+                }
+            }
+            return;
+        }
+
         Class<?> itemClass = first.getClass();
         ClassDescriptor desc = ClassIntrospector.describe(itemClass);
         List<PropertyDescriptor> props = desc.getProperties();
@@ -240,12 +275,13 @@ public class CompactFormatCodec implements FormatCodec {
                                 Collection.class.isAssignableFrom(type) ||
                                 type.isArray();
 
-        Class<?> itemClass = resolveItemClass(type, genericType);
-
         if (!firstLine.startsWith("@")) {
             // Single un-annotated row or scalar/map
-            if (firstLine.startsWith("{") && Map.class.isAssignableFrom(type)) {
+            if (firstLine.startsWith("{") && (Map.class.isAssignableFrom(type) || type == Object.class)) {
                 return (T) parseMap(firstLine, genericType, config, 1);
+            }
+            if (firstLine.startsWith("[") && (List.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type) || type.isArray() || type == Object.class)) {
+                return (T) parseList(firstLine, type, genericType, config, 1);
             }
             return (T) BuiltInCodecs.parseScalar(StringEscapeUtils.unescape(firstLine), type);
         }
@@ -259,6 +295,12 @@ public class CompactFormatCodec implements FormatCodec {
                 rows.add(line);
             }
         }
+
+        if (type == Object.class) {
+            isListExpected = rows.size() > 1;
+        }
+
+        Class<?> itemClass = resolveItemClass(type, genericType);
 
         if (isListExpected) {
             List<Object> resultList = new ArrayList<>();
@@ -286,6 +328,16 @@ public class CompactFormatCodec implements FormatCodec {
     private Object parseRow(String row, String[] fieldNames, Class<?> targetClass, JDogoConfig config) throws Exception {
         if (row.isBlank() || "null".equals(row)) return null;
         List<String> values = splitRow(row);
+
+        if (targetClass == null || targetClass == Object.class || Map.class.isAssignableFrom(targetClass)) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            for (int i = 0; i < fieldNames.length && i < values.size(); i++) {
+                String val = values.get(i);
+                map.put(fieldNames[i], parseDynamicValue(val, config, 1));
+            }
+            return map;
+        }
+
         ClassDescriptor desc = ClassIntrospector.describe(targetClass);
 
         if (desc.isRecord()) {
@@ -317,9 +369,46 @@ public class CompactFormatCodec implements FormatCodec {
         }
     }
 
+    private Object parseDynamicValue(String raw, JDogoConfig config, int depth) throws Exception {
+        if (depth > config.getMaxDepth()) {
+            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+        }
+        if (raw == null || "~".equals(raw) || "null".equals(raw)) {
+            return null;
+        }
+        if (raw.isEmpty() || "\"\"".equals(raw)) {
+            return "";
+        }
+        if ("true".equalsIgnoreCase(raw)) return Boolean.TRUE;
+        if ("false".equalsIgnoreCase(raw)) return Boolean.FALSE;
+
+        if (raw.startsWith("[") && raw.endsWith("]")) {
+            return parseList(raw, Object.class, null, config, depth + 1);
+        }
+        if (raw.startsWith("{") && raw.endsWith("}")) {
+            return parseMap(raw, null, config, depth + 1);
+        }
+
+        try {
+            if (raw.contains(".") || raw.contains("e") || raw.contains("E")) {
+                return Double.parseDouble(raw);
+            }
+            long l = Long.parseLong(raw);
+            if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
+                return (int) l;
+            }
+            return l;
+        } catch (NumberFormatException ignored) {
+            return StringEscapeUtils.unescape(raw);
+        }
+    }
+
     private Object parseFieldValue(String raw, Class<?> type, Type genericType, JDogoConfig config, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
             throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+        }
+        if (type == Object.class) {
+            return parseDynamicValue(raw, config, depth);
         }
         if (raw == null || "~".equals(raw) || "null".equals(raw)) {
             return defaultValue(type);

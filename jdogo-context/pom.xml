@@ -17,5 +17,6 @@
     <modules>
         <module>jdogo-context-core</module>
         <module>jdogo-context-store</module>
+        <module>jdogo-context-store-redis</module>
     </modules>
 </project>

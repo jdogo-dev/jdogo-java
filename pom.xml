@@ -17,6 +17,7 @@
         <module>jdogo-api</module>
         <module>jdogo-core</module>
         <module>jdogo-schema</module>
+        <module>jdogo-schema-jdbc</module>
         <module>jdogo-formats</module>
         <module>jdogo-ai</module>
         <module>jdogo-context</module>
@@ -24,6 +25,8 @@
         <module>jdogo-legacy</module>
         <module>jdogo-benchmarks</module>
         <module>jdogo-examples</module>
+        <module>jdogo-cli</module>
+        <module>jdogo-playground</module>
     </modules>
 
     <properties>
@@ -56,6 +59,11 @@
             <dependency>
                 <groupId>com.jdogo</groupId>
                 <artifactId>jdogo-schema</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.jdogo</groupId>
+                <artifactId>jdogo-schema-jdbc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -96,6 +104,26 @@
             <dependency>
                 <groupId>com.jdogo</groupId>
                 <artifactId>jdogo-context-store</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.jdogo</groupId>
+                <artifactId>jdogo-context-store-redis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.jdogo</groupId>
+                <artifactId>jdogo-jackson</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.jdogo</groupId>
+                <artifactId>jdogo-cli</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.jdogo</groupId>
+                <artifactId>jdogo-playground</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

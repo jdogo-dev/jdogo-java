@@ -1,0 +1,33 @@
+[
+  {
+    "name": "com.jdogo.core.reflect.ClassDescriptor",
+    "allDeclaredConstructors": true,
+    "allPublicConstructors": true,
+    "allDeclaredMethods": true,
+    "allPublicMethods": true,
+    "allDeclaredFields": true
+  },
+  {
+    "name": "com.jdogo.core.reflect.PropertyDescriptor",
+    "allDeclaredConstructors": true,
+    "allPublicConstructors": true,
+    "allDeclaredMethods": true,
+    "allPublicMethods": true,
+    "allDeclaredFields": true
+  },
+  {
+    "name": "com.jdogo.core.reflect.ClassIntrospector",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "com.jdogo.core.format.FormatCodecRegistry",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "com.jdogo.core.codec.BuiltInCodecs",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  }
+]
