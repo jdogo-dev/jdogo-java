@@ -97,4 +97,82 @@ class JDogoCliTest {
         assertThat(diffOutput).contains("k2=new");
         assertThat(diffOutput).contains("+k3=added");
     }
+
+    @Test
+    void testSchemaCommand() throws Exception {
+        Path jsonFile = tempDir.resolve("sample.json");
+        String json = """
+                [
+                  {"id": 101, "name": "Alice", "score": 98.5, "active": true}
+                ]
+                """;
+        Files.writeString(jsonFile, json);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int exit = JDogoCli.run(new String[]{"schema", jsonFile.toString()}, new PrintStream(out), new PrintStream(err));
+
+        assertThat(exit).isEqualTo(0);
+        String output = out.toString();
+        assertThat(output).contains("=== Inferred JDogo Schema ===");
+        assertThat(output).contains("id: INT32");
+        assertThat(output).contains("name: STRING");
+        assertThat(output).contains("score: DOUBLE");
+        assertThat(output).contains("active: BOOLEAN");
+    }
+
+    @Test
+    void testValidateCommand() throws Exception {
+        // 1. Valid compact format
+        Path validCompact = tempDir.resolve("valid.jdogo");
+        Files.writeString(validCompact, "@id,name,role\n1|Alice|admin\n2|Bob|editor\n");
+
+        ByteArrayOutputStream out1 = new ByteArrayOutputStream();
+        ByteArrayOutputStream err1 = new ByteArrayOutputStream();
+        int exit1 = JDogoCli.run(new String[]{"validate", validCompact.toString()}, new PrintStream(out1), new PrintStream(err1));
+        assertThat(exit1).isEqualTo(0);
+        assertThat(out1.toString()).contains("✓ Valid JDogo Compact payload");
+
+        // 2. Invalid compact format (mismatched columns)
+        Path invalidCompact = tempDir.resolve("invalid.jdogo");
+        Files.writeString(invalidCompact, "@id,name,role\n1|Alice\n");
+
+        ByteArrayOutputStream out2 = new ByteArrayOutputStream();
+        ByteArrayOutputStream err2 = new ByteArrayOutputStream();
+        int exit2 = JDogoCli.run(new String[]{"validate", invalidCompact.toString()}, new PrintStream(out2), new PrintStream(err2));
+        assertThat(exit2).isEqualTo(1);
+        assertThat(err2.toString()).contains("✗ Validation failed");
+
+        // 3. Valid typed format
+        Path validTyped = tempDir.resolve("valid_typed.jdogo");
+        Files.writeString(validTyped, "!JDOGO/2 @schema User\n(id=1, name=\"Alice\")\n");
+
+        ByteArrayOutputStream out3 = new ByteArrayOutputStream();
+        ByteArrayOutputStream err3 = new ByteArrayOutputStream();
+        int exit3 = JDogoCli.run(new String[]{"validate", validTyped.toString()}, new PrintStream(out3), new PrintStream(err3));
+        assertThat(exit3).isEqualTo(0);
+        assertThat(out3.toString()).contains("✓ Valid JDogo Typed payload");
+    }
+
+    @Test
+    void testBenchmarkCommand() throws Exception {
+        Path jsonFile = tempDir.resolve("bench.json");
+        String json = """
+                [
+                  {"id": 1, "device": "sensor-1", "value": 24.5},
+                  {"id": 2, "device": "sensor-2", "value": 26.1}
+                ]
+                """;
+        Files.writeString(jsonFile, json);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int exit = JDogoCli.run(new String[]{"benchmark", jsonFile.toString()}, new PrintStream(out), new PrintStream(err));
+
+        assertThat(exit).isEqualTo(0);
+        String output = out.toString();
+        assertThat(output).contains("=== JDogo Serialization & Deserialization Benchmark ===");
+        assertThat(output).contains("Encode Throughput");
+        assertThat(output).contains("Decode Throughput");
+    }
 }
