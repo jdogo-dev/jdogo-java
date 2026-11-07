@@ -285,17 +285,28 @@ public class JDogoCli {
         return 0;
     }
 
+    public static final long MAX_CLI_INPUT_BYTES = 50L * 1024 * 1024; // 50 MB limit
+
     private static String readInput(String source) throws IOException {
         if (source == null || source.equals("-")) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
+            byte[] buf = new byte[8192];
             int n;
+            long total = 0;
             while ((n = System.in.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_CLI_INPUT_BYTES) {
+                    throw new IOException("Input stream exceeds maximum allowed payload limit (50 MB)");
+                }
                 baos.write(buf, 0, n);
             }
             return baos.toString(StandardCharsets.UTF_8);
         } else {
-            return Files.readString(Paths.get(source), StandardCharsets.UTF_8);
+            java.nio.file.Path p = Paths.get(source);
+            if (Files.size(p) > MAX_CLI_INPUT_BYTES) {
+                throw new IOException("File size (" + Files.size(p) + " bytes) exceeds maximum allowed payload limit (50 MB)");
+            }
+            return Files.readString(p, StandardCharsets.UTF_8);
         }
     }
 

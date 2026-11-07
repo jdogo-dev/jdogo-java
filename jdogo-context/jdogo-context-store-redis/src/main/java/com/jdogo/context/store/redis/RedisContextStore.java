@@ -134,12 +134,34 @@ public class RedisContextStore implements ContextStore {
         return keyPrefix;
     }
 
+    private void validateContextId(String contextId) {
+        if (contextId == null || contextId.isBlank()) {
+            throw new IllegalArgumentException("contextId must not be null or blank");
+        }
+        if (contextId.contains(":") || contextId.contains("\r") || contextId.contains("\n") || contextId.contains("\0")) {
+            throw new IllegalArgumentException("contextId contains prohibited control characters or delimiters: " + contextId);
+        }
+    }
+
+    private String sanitizeIdentifier(String paramName, String value) {
+        if (value == null || value.isBlank()) {
+            return "default";
+        }
+        if (value.contains(":") || value.contains("\r") || value.contains("\n") || value.contains("\0")) {
+            throw new IllegalArgumentException(paramName + " contains prohibited control characters or delimiters: " + value);
+        }
+        return value;
+    }
+
     private String buildKey(String tenantId, String contextId, String suffix) {
-        return keyPrefix + (tenantId != null ? tenantId : "default") + ":" + contextId + ":" + suffix;
+        validateContextId(contextId);
+        String safeTenant = sanitizeIdentifier("tenantId", tenantId);
+        return keyPrefix + safeTenant + ":" + contextId + ":" + suffix;
     }
 
     private String buildTenantIndexKey(String tenantId) {
-        return keyPrefix + (tenantId != null ? tenantId : "default") + ":__index__";
+        String safeTenant = sanitizeIdentifier("tenantId", tenantId);
+        return keyPrefix + safeTenant + ":__index__";
     }
 
     /**

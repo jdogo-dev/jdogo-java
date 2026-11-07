@@ -165,14 +165,14 @@ public class JDogoCoreMapper implements JDogoMapper {
 
         protected BoundedReader(Reader in, long maxBytes) {
             super(in);
-            this.maxChars = maxBytes / 2;
+            this.maxChars = maxBytes;
         }
 
         @Override
         public int read() throws IOException {
             int c = super.read();
             if (c != -1 && ++totalChars > maxChars) {
-                throw new IOException("Payload byte limit exceeded: > " + (maxChars * 2) + " bytes");
+                throw new IOException("Payload byte limit exceeded: > " + maxChars + " bytes");
             }
             return c;
         }
@@ -183,7 +183,7 @@ public class JDogoCoreMapper implements JDogoMapper {
             if (n > 0) {
                 totalChars += n;
                 if (totalChars > maxChars) {
-                    throw new IOException("Payload byte limit exceeded: > " + (maxChars * 2) + " bytes");
+                    throw new IOException("Payload byte limit exceeded: > " + maxChars + " bytes");
                 }
             }
             return n;

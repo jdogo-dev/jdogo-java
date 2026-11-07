@@ -2,6 +2,7 @@ package com.jdogo.format.typed;
 
 import com.jdogo.api.FormatMode;
 import com.jdogo.api.JDogoConfig;
+import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.codec.BuiltInCodecs;
 import com.jdogo.core.codec.ReferenceTracker;
 import com.jdogo.core.format.FormatCodec;
@@ -292,6 +293,9 @@ public class TypedFormatCodec implements FormatCodec {
         String line;
         while ((line = br.readLine()) != null) {
             if (!line.isBlank()) {
+                if (rows.size() >= config.getMaxCollectionSize()) {
+                    throw new SecurityLimitExceededException("Maximum collection size exceeded: " + config.getMaxCollectionSize());
+                }
                 rows.add(line);
             }
         }

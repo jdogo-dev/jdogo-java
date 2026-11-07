@@ -4,6 +4,7 @@ import com.jdogo.api.FormatMode;
 import com.jdogo.api.JDogoConfig;
 import com.jdogo.api.exception.JDogoDeserializationException;
 import com.jdogo.api.exception.JDogoSerializationException;
+import com.jdogo.api.type.TypeReference;
 import com.jdogo.core.mapper.JDogoCoreMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -125,5 +126,24 @@ class SecurityTests {
         JDogoCoreMapper mapper = JDogoCoreMapper.create();
         String encoded = mapper.encode(null);
         assertThat(encoded).isEqualTo("null");
+    }
+
+    @Test
+    @DisplayName("Collection size limit rejects oversized collections on deserialization")
+    void testMaxCollectionSizeLimit() {
+        JDogoConfig strictConfig = JDogoConfig.builder()
+                .formatMode(FormatMode.COMPACT)
+                .maxCollectionSize(5)
+                .build();
+        JDogoCoreMapper mapper = JDogoCoreMapper.create(strictConfig);
+
+        StringBuilder sb = new StringBuilder("@id,username,email\n");
+        for (int i = 0; i < 10; i++) {
+            sb.append(i).append("|user").append(i).append("|email@test.com\n");
+        }
+
+        assertThatThrownBy(() -> mapper.decode(sb.toString(), new TypeReference<List<UserProfile>>() {}))
+                .isInstanceOf(JDogoDeserializationException.class)
+                .hasMessageContaining("Maximum collection size exceeded");
     }
 }

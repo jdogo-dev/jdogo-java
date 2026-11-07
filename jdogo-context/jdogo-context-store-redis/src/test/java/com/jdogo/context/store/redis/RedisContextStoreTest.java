@@ -112,4 +112,27 @@ class RedisContextStoreTest {
         assertThat(store.load("tenant-del", "to-delete")).isEmpty();
         assertThat(store.listContexts("tenant-del")).doesNotContain("to-delete");
     }
+
+    @Test
+    @DisplayName("Rejects contextId containing colons or control characters")
+    void testRejectsIllegalContextId() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                store.load("tenant1", "ctx:with:colon"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                store.load("tenant1", "ctx\r\ninjection"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                store.load("tenant1", ""));
+    }
+
+    @Test
+    @DisplayName("Rejects tenantId containing colons or control characters")
+    void testRejectsIllegalTenantId() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                store.load("tenant:evil", "ctx1"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                store.listContexts("tenant\nevil"));
+    }
 }
