@@ -63,7 +63,7 @@ public final class DocCodec {
 
     private static final int ANY = 0, OBJ = 1, ARR = 2, CONST = 3, DICT = 4, PREFIX = 5, DELTA = 6;
 
-    private static final class Field {
+    static final class Field {
         final String name;
         int kind = ANY;
         List<Field> sub;
@@ -74,6 +74,7 @@ public final class DocCodec {
         String prefix;
         boolean delta;
         long prev;
+        Object prevVal;
 
         Field(String name) {
             this.name = name;
@@ -218,6 +219,7 @@ public final class DocCodec {
     private static void resetState(List<Field> fields) {
         for (Field f : fields) {
             f.prev = 0;
+            f.prevVal = null;
             if (f.sub != null) resetState(f.sub);
         }
     }
@@ -584,10 +586,30 @@ public final class DocCodec {
                 default -> {
                     sep(sb, started);
                     if (v == ABSENT) break;
-                    writeLeaf(sb, f, v, inWrap);
+                    if (!inWrap && f.kind == ANY && f.prevVal != null && Objects.equals(f.prevVal, v) && isRepeatShorter(v)) {
+                        sb.append('^');
+                    } else {
+                        writeLeaf(sb, f, v, inWrap);
+                        f.prevVal = v;
+                    }
                 }
             }
         }
+    }
+
+    private static boolean isRepeatShorter(Object v) {
+        if (v instanceof String s) {
+            return s.length() > 1 || needsQuoteValue(s, false, false);
+        }
+        if (v instanceof Boolean) return true;
+        if (v instanceof Number n) {
+            if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
+                long l = n.longValue();
+                return l <= -10 || l >= 10;
+            }
+            return true;
+        }
+        return false;
     }
 
     private static void writeLeaf(StringBuilder sb, Field f, Object v, boolean inWrap) {
@@ -701,7 +723,7 @@ public final class DocCodec {
         if (s.isEmpty()) return true;
         if (top && s.charAt(0) == '@') return true;
         for (int i = 0; i < s.length(); i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
-        if (s.equals("~") || s.equals("true") || s.equals("false") || s.equals("null")) return true;
+        if (s.equals("~") || s.equals("true") || s.equals("false") || s.equals("null") || s.equals("^")) return true;
         return looksNumeric(s);
     }
 
@@ -806,6 +828,10 @@ public final class DocCodec {
         void leave() { depth--; }
     }
 
+    public static Object decode(String text) {
+        return decode(text, 1000, 1_000_000);
+    }
+
     public static Object decode(String text, int maxDepth, int maxCollection) {
         int end = text.length();
         while (end > 0 && (text.charAt(end - 1) == '\n' || text.charAt(end - 1) == '\r')) end--;
@@ -841,21 +867,20 @@ public final class DocCodec {
         if (s.startsWith("=", 1)) { mode = 1; c.p = 2; }
         else if (s.startsWith("{}", 1)) { mode = 2; c.p = 3; }
         List<Field> fields = parseSpecs(c);
+        resetState(fields);
+        SchemaRowMap.RowSchema schema = schemaFor(fields);
         if (mode == 0) {
             List<Object> rows = new ArrayList<>();
             while (!c.eof()) {
                 c.expect('\n');
                 if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
-                Map<String, Object> row = new LinkedHashMap<>();
-                parseFields(c, fields, row, new boolean[1], false);
-                rows.add(row);
+                rows.add(parseFieldsToMap(c, fields, schema, new boolean[1], false));
             }
             return rows;
         }
         if (mode == 1) {
             c.expect('\n');
-            Map<String, Object> row = new LinkedHashMap<>();
-            parseFields(c, fields, row, new boolean[1], false);
+            Map<String, Object> row = parseFieldsToMap(c, fields, schema, new boolean[1], false);
             if (!c.eof()) throw c.err("unexpected trailing data");
             return row;
         }
@@ -864,12 +889,128 @@ public final class DocCodec {
             c.expect('\n');
             if (out.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
             String key = readRaw(c, false);
-            Map<String, Object> row = new LinkedHashMap<>();
             boolean[] started = {true};
-            parseFields(c, fields, row, started, false);
-            out.put(key, row);
+            out.put(key, parseFieldsToMap(c, fields, schema, started, false));
         }
         return out;
+    }
+
+    public static List<Field> parseHeaderSpecs(String headerLine) {
+        String s = headerLine.trim();
+        if (!s.startsWith("@")) throw new IllegalArgumentException("Header must start with '@': " + headerLine);
+        Cursor c = new Cursor(s, 64, 1_000_000);
+        c.p = 1;
+        if (s.startsWith("=", 1)) c.p = 2;
+        else if (s.startsWith("{}", 1)) c.p = 3;
+        List<Field> fields = parseSpecs(c);
+        resetState(fields);
+        return fields;
+    }
+
+    public static SchemaRowMap.RowSchema schemaFor(List<Field> fields) {
+        String[] names = new String[fields.size()];
+        for (int i = 0; i < fields.size(); i++) names[i] = fields.get(i).name;
+        return new SchemaRowMap.RowSchema(names);
+    }
+
+    public static Map<String, Object> parseSingleRow(String line, List<Field> fields, int maxDepth) {
+        return parseSingleRow(line, fields, schemaFor(fields), maxDepth);
+    }
+
+    public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth) {
+        Cursor c = new Cursor(line, maxDepth, 1_000_000);
+        return parseFieldsToMap(c, fields, schema, new boolean[1], false);
+    }
+
+    private static Map<String, Object> parseFieldsToMap(Cursor c, List<Field> fields, SchemaRowMap.RowSchema schema, boolean[] started, boolean inWrap) {
+        int n = fields.size();
+        Object[] values = new Object[n];
+        long presentMask = 0L;
+        BitSet largeMask = n > 64 ? new BitSet(n) : null;
+
+        for (int i = 0; i < n; i++) {
+            Field f = fields.get(i);
+            switch (f.kind) {
+                case CONST -> {
+                    values[i] = copy(f.constVal);
+                    if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                }
+                case OBJ -> {
+                    if (!f.wrapped) {
+                        Map<String, Object> sub = new LinkedHashMap<>();
+                        parseFields(c, f.sub, sub, started, inWrap);
+                        values[i] = sub;
+                        if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                    } else {
+                        sepIn(c, started);
+                        if (atStop(c, inWrap)) break;
+                        if (atNullToken(c, inWrap)) {
+                            c.p++;
+                            values[i] = null;
+                            if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                            break;
+                        }
+                        c.expect('(');
+                        c.enter();
+                        Map<String, Object> sub = new LinkedHashMap<>();
+                        parseFields(c, f.sub, sub, new boolean[1], true);
+                        c.leave();
+                        c.expect(')');
+                        values[i] = sub;
+                        if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                    }
+                }
+                case ARR -> {
+                    sepIn(c, started);
+                    if (atStop(c, inWrap)) break;
+                    if (atNullToken(c, inWrap)) {
+                        c.p++;
+                        values[i] = null;
+                        if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                        break;
+                    }
+                    c.expect('[');
+                    c.enter();
+                    List<Object> list = new ArrayList<>();
+                    if (!c.eof() && c.peek() == ']') {
+                        c.p++;
+                    } else {
+                        while (true) {
+                            if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                            if (f.wrapped) {
+                                if (atNullToken(c, true)) { c.p++; list.add(null); }
+                                else {
+                                    c.expect('(');
+                                    Map<String, Object> el = new LinkedHashMap<>();
+                                    parseFields(c, f.sub, el, new boolean[1], true);
+                                    c.expect(')');
+                                    list.add(el);
+                                }
+                            } else {
+                                Map<String, Object> el = new LinkedHashMap<>();
+                                parseFields(c, f.sub, el, new boolean[1], inWrap);
+                                list.add(el);
+                            }
+                            if (!c.eof() && c.peek() == ';') { c.p++; continue; }
+                            c.expect(']');
+                            break;
+                        }
+                    }
+                    c.leave();
+                    values[i] = list;
+                    if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                }
+                default -> {
+                    sepIn(c, started);
+                    Object v = parseLeaf(c, f, inWrap);
+                    if (v != ABSENT) {
+                        values[i] = v;
+                        if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
+                    }
+                }
+            }
+        }
+        return largeMask != null ? new SchemaRowMap(schema, values, largeMask) : new SchemaRowMap(schema, values, presentMask);
     }
 
     // ---- header parser
@@ -1083,7 +1224,17 @@ public final class DocCodec {
                 return f.prefix + readRaw(c, inWrap);
             }
             default -> {
-                return parseValue(c, inWrap);
+                if (atStop(c, inWrap)) return ABSENT;
+                if (!inWrap && c.peek() == '^') {
+                    int p = c.p;
+                    if (p + 1 >= c.s.length() || (c.s.charAt(p + 1) < 128 && STOP_NORMAL[c.s.charAt(p + 1)])) {
+                        c.p++;
+                        return f.prevVal;
+                    }
+                }
+                Object v = parseValue(c, inWrap);
+                if (v != ABSENT) f.prevVal = v;
+                return v;
             }
         }
     }
