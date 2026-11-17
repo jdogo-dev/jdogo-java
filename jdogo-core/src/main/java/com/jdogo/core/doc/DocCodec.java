@@ -30,6 +30,63 @@ public final class DocCodec {
 
     private DocCodec() {}
 
+    public static final class Config {
+        private final int maxDepth;
+        private final int maxCollection;
+        private final boolean rleRepeat;
+        private final boolean deltaCompression;
+
+        public Config(int maxDepth, int maxCollection, boolean rleRepeat, boolean deltaCompression) {
+            this.maxDepth = maxDepth;
+            this.maxCollection = maxCollection;
+            this.rleRepeat = rleRepeat;
+            this.deltaCompression = deltaCompression;
+        }
+
+        public int maxDepth() { return maxDepth; }
+        public int maxCollection() { return maxCollection; }
+        public boolean rleRepeat() { return rleRepeat; }
+        public boolean deltaCompression() { return deltaCompression; }
+    }
+
+    public static final class Builder {
+        private int maxDepth = 1000;
+        private int maxCollection = 1_000_000;
+        private boolean rleRepeat = true;
+        private boolean deltaCompression = true;
+
+        public Builder maxDepth(int maxDepth) { this.maxDepth = maxDepth; return this; }
+        public Builder maxCollection(int maxCollection) { this.maxCollection = maxCollection; return this; }
+        public Builder rleRepeat(boolean rleRepeat) { this.rleRepeat = rleRepeat; return this; }
+        public Builder deltaCompression(boolean deltaCompression) { this.deltaCompression = deltaCompression; return this; }
+
+        public Engine build() {
+            return new Engine(new Config(maxDepth, maxCollection, rleRepeat, deltaCompression));
+        }
+    }
+
+    public static final class Engine {
+        private final Config config;
+
+        public Engine(Config config) {
+            this.config = config;
+        }
+
+        public Config config() { return config; }
+
+        public String encode(Object v) {
+            return DocCodec.encode(v);
+        }
+
+        public Object decode(String text) {
+            return DocCodec.decode(text, config.maxDepth(), config.maxCollection());
+        }
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
     private static final Object ABSENT = new Object();
 
     // ------------------------------------------------------------------ support check

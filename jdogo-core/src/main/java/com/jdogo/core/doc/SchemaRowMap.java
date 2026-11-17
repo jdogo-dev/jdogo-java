@@ -15,18 +15,32 @@ public final class SchemaRowMap extends AbstractMap<String, Object> implements S
     private static final long serialVersionUID = 1L;
 
     public static final class RowSchema implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
 
         final String[] names;
-        final Map<String, Integer> nameToIndex;
+        final int[] table;
+        final int mask;
 
         public RowSchema(String[] names) {
             this.names = names.clone();
-            Map<String, Integer> map = new HashMap<>((int) (names.length / 0.75f) + 1);
-            for (int i = 0; i < names.length; i++) {
-                map.put(names[i], i);
+            if (names.length <= 8) {
+                this.table = null;
+                this.mask = 0;
+            } else {
+                int capacity = 16;
+                while (capacity < names.length * 2) {
+                    capacity <<= 1;
+                }
+                this.mask = capacity - 1;
+                this.table = new int[capacity];
+                for (int i = 0; i < names.length; i++) {
+                    int h = (names[i].hashCode() & 0x7fffffff) & mask;
+                    while (table[h] != 0) {
+                        h = (h + 1) & mask;
+                    }
+                    table[h] = i + 1; // 1-based index
+                }
             }
-            this.nameToIndex = Collections.unmodifiableMap(map);
         }
 
         public int size() {
@@ -38,8 +52,20 @@ public final class SchemaRowMap extends AbstractMap<String, Object> implements S
         }
 
         public int indexOf(String name) {
-            Integer idx = nameToIndex.get(name);
-            return idx != null ? idx : -1;
+            if (name == null) return -1;
+            if (names.length <= 8) {
+                for (int i = 0; i < names.length; i++) {
+                    if (name.equals(names[i])) return i;
+                }
+                return -1;
+            }
+            int h = (name.hashCode() & 0x7fffffff) & mask;
+            while (true) {
+                int entry = table[h];
+                if (entry == 0) return -1;
+                if (name.equals(names[entry - 1])) return entry - 1;
+                h = (h + 1) & mask;
+            }
         }
     }
 
