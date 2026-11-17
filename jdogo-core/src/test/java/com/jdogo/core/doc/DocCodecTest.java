@@ -258,4 +258,45 @@ class DocCodecTest {
         Object decoded = engine.decode(wire);
         assertThat(same(data, decoded)).isTrue();
     }
+
+    @Test
+    void testDocTypeAdapterRegistration() {
+        DocTypeAdapter<java.util.UUID> uuidAdapter = new DocTypeAdapter<>() {
+            @Override
+            public Class<java.util.UUID> targetType() {
+                return java.util.UUID.class;
+            }
+
+            @Override
+            public String serialize(java.util.UUID value) {
+                return value.toString();
+            }
+
+            @Override
+            public java.util.UUID deserialize(String text) {
+                return java.util.UUID.fromString(text);
+            }
+        };
+
+        DocCodec.Engine engine = DocCodec.builder()
+                .registerAdapter(uuidAdapter)
+                .build();
+
+        assertThat(engine.config().adapters()).containsKey(java.util.UUID.class);
+    }
+
+    @Test
+    void testRichSyntaxErrorDiagnostics() {
+        String invalid = "@id,name\n1,Alice\n2,Bob,extra";
+        try {
+            DocCodec.decode(invalid);
+            org.junit.jupiter.api.Assertions.fail("Expected decode exception");
+        } catch (IllegalArgumentException e) {
+            assertThat(e.getMessage())
+                    .contains("line")
+                    .contains("col")
+                    .contains("offset")
+                    .contains("^");
+        }
+    }
 }
