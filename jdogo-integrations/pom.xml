@@ -20,5 +20,6 @@
         <module>jdogo-mcp</module>
         <module>jdogo-jackson</module>
         <module>jdogo-kotlin</module>
+        <module>jdogo-observability</module>
     </modules>
 </project>
