@@ -238,4 +238,24 @@ class DocCodecTest {
         Object back = DocCodec.decode(wire);
         assertThat(same(rows, back)).isTrue();
     }
+
+    @Test
+    void testDocCodecBuilder() {
+        DocCodec.Engine engine = DocCodec.builder()
+                .maxDepth(500)
+                .maxCollection(50_000)
+                .rleRepeat(true)
+                .deltaCompression(true)
+                .build();
+
+        assertThat(engine.config().maxDepth()).isEqualTo(500);
+        assertThat(engine.config().maxCollection()).isEqualTo(50_000);
+        assertThat(engine.config().rleRepeat()).isTrue();
+        assertThat(engine.config().deltaCompression()).isTrue();
+
+        List<Map<String, Object>> data = List.of(obj("x", 10, "y", 20));
+        String wire = engine.encode(data);
+        Object decoded = engine.decode(wire);
+        assertThat(same(data, decoded)).isTrue();
+    }
 }
