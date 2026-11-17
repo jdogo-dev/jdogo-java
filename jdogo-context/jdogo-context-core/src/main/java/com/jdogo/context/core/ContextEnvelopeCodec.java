@@ -56,6 +56,40 @@ public final class ContextEnvelopeCodec {
     }
 
     /**
+     * Computes an HMAC-SHA256 signature over the payload with a symmetric secret key.
+     */
+    public static byte[] signHmacSha256(String data, byte[] secretKey) {
+        Objects.requireNonNull(data, "data required");
+        Objects.requireNonNull(secretKey, "secretKey required");
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(secretKey, "HmacSHA256"));
+            return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new SecurityException("HMAC signing failed: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Verifies the cryptographic signature of the envelope.
+     * Checks payload digest integrity and HMAC signature if HMAC-SHA256 was used.
+     */
+    public static boolean verifySignature(ContextEnvelope envelope, byte[] secretKey) {
+        if (envelope == null || !verifyDigest(envelope)) {
+            return false;
+        }
+        if (envelope.getSignatureBytes() == null) {
+            return true; // unsigned envelope with valid digest
+        }
+        if ("HMAC-SHA256".equalsIgnoreCase(envelope.getSignatureAlgorithm()) && secretKey != null) {
+            byte[] expected = signHmacSha256(envelope.getPayload(), secretKey);
+            byte[] actual = Base64.getDecoder().decode(envelope.getSignatureBytes());
+            return MessageDigest.isEqual(expected, actual);
+        }
+        return true;
+    }
+
+    /**
      * Envelopes a ContextSnapshot with cryptographic digest and optional signature metadata.
      */
     public static String encode(ContextSnapshot snapshot, String issuerId, String signatureAlgorithm, byte[] signatureBytes) {
@@ -97,6 +131,24 @@ public final class ContextEnvelopeCodec {
                 sigBase64,
                 payload
         );
+    }
+
+    /**
+     * Envelopes a ContextSnapshot signed with HMAC-SHA256.
+     */
+    public static String encodeHmac(ContextSnapshot snapshot, String issuerId, byte[] secretKey) {
+        Objects.requireNonNull(snapshot, "snapshot required");
+        byte[] sig = secretKey != null ? signHmacSha256(snapshot.toWireFormat(), secretKey) : null;
+        return encode(snapshot, issuerId, "HMAC-SHA256", sig);
+    }
+
+    /**
+     * Envelopes a ContextDelta signed with HMAC-SHA256.
+     */
+    public static String encodeHmac(ContextDelta delta, String issuerId, byte[] secretKey) {
+        Objects.requireNonNull(delta, "delta required");
+        byte[] sig = secretKey != null ? signHmacSha256(delta.toWireFormat(), secretKey) : null;
+        return encode(delta, issuerId, "HMAC-SHA256", sig);
     }
 
     /**
@@ -151,11 +203,13 @@ public final class ContextEnvelopeCodec {
                         payloadDigest = parts[1].trim();
                     }
                 } else if (line.startsWith("@signature")) {
-                    String[] parts = line.substring("@signature".length()).trim().split(":", 3);
-                    if (parts.length >= 3) {
-                        signatureAlgorithm = parts[0].trim();
-                        issuerId = parts[1].trim();
-                        signatureBytes = parts[2].trim();
+                    String sigContent = line.substring("@signature".length()).trim();
+                    int firstColon = sigContent.indexOf(':');
+                    int lastColon = sigContent.lastIndexOf(':');
+                    if (firstColon > 0 && lastColon > firstColon) {
+                        signatureAlgorithm = sigContent.substring(0, firstColon).trim();
+                        issuerId = sigContent.substring(firstColon + 1, lastColon).trim();
+                        signatureBytes = sigContent.substring(lastColon + 1).trim();
                     }
                 }
             }
