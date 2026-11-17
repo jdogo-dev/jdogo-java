@@ -19,5 +19,6 @@
         <module>jdogo-typed</module>
         <module>jdogo-json</module>
         <module>jdogo-toon-adapter</module>
+        <module>jdogo-arrow</module>
     </modules>
 </project>

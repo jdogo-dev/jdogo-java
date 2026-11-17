@@ -1,0 +1,283 @@
+package com.jdogo.mcp.server;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.jdogo.ai.optimizer.JDogoOptimizer;
+import com.jdogo.ai.optimizer.OptimizedPayload;
+import com.jdogo.ai.tokenizer.EncodingType;
+import com.jdogo.ai.tokenizer.ModelTokenizer;
+import com.jdogo.context.core.ContextDelta;
+import com.jdogo.context.core.ContextEngine;
+import com.jdogo.context.core.ContextSnapshot;
+import com.jdogo.context.store.ContextStore;
+import com.jdogo.context.store.InMemoryContextStore;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/**
+ * Model Context Protocol (MCP) Server for JDogo 2.0.
+ * Exposes JDogo state serialization, diffing, atomic patching, and compression
+ * as standard MCP Resources, Prompts, and Tools for AI agents (Claude, Cursor, Windsurf).
+ */
+public class JDogoMcpServer {
+
+    private final ObjectMapper mapper;
+    private final ContextStore contextStore;
+    private final ContextEngine contextEngine;
+    private final JDogoOptimizer optimizer;
+
+    public JDogoMcpServer() {
+        this(new InMemoryContextStore());
+    }
+
+    public JDogoMcpServer(ContextStore contextStore) {
+        this.mapper = new ObjectMapper();
+        this.contextStore = contextStore != null ? contextStore : new InMemoryContextStore();
+        this.contextEngine = new ContextEngine();
+        this.optimizer = JDogoOptimizer.builder().build();
+    }
+
+    public ContextStore getContextStore() {
+        return contextStore;
+    }
+
+    /**
+     * Dispatches a single JSON-RPC 2.0 request and returns the response JSON.
+     */
+    public String handleMessage(String requestJson) {
+        try {
+            JsonNode req = mapper.readTree(requestJson);
+            JsonNode resp = handleRequest(req);
+            return resp != null ? mapper.writeValueAsString(resp) : null;
+        } catch (Exception e) {
+            return createErrorResponse(null, -32700, "Parse error: " + e.getMessage()).toString();
+        }
+    }
+
+    /**
+     * Processes a JSON-RPC 2.0 request node.
+     */
+    public JsonNode handleRequest(JsonNode req) {
+        JsonNode id = req.get("id");
+        String method = req.has("method") ? req.get("method").asText() : "";
+
+        try {
+            return switch (method) {
+                case "initialize" -> handleInitialize(id, req.get("params"));
+                case "ping" -> handlePing(id);
+                case "resources/list" -> handleListResources(id);
+                case "resources/read" -> handleReadResource(id, req.get("params"));
+                case "tools/list" -> handleListTools(id);
+                case "tools/call" -> handleCallTool(id, req.get("params"));
+                case "notifications/initialized" -> null; // no response for notifications
+                default -> createErrorResponse(id, -32601, "Method not found: " + method);
+            };
+        } catch (Exception e) {
+            return createErrorResponse(id, -32603, "Internal error: " + e.getMessage());
+        }
+    }
+
+    private JsonNode handleInitialize(JsonNode id, JsonNode params) {
+        ObjectNode res = mapper.createObjectNode();
+        res.put("protocolVersion", "2024-11-05");
+        
+        ObjectNode serverInfo = res.putObject("serverInfo");
+        serverInfo.put("name", "jdogo-mcp-server");
+        serverInfo.put("version", "2.0.0");
+
+        ObjectNode caps = res.putObject("capabilities");
+        caps.putObject("resources").put("subscribe", false);
+        caps.putObject("tools");
+        caps.putObject("prompts");
+
+        return createSuccessResponse(id, res);
+    }
+
+    private JsonNode handlePing(JsonNode id) {
+        return createSuccessResponse(id, mapper.createObjectNode());
+    }
+
+    private JsonNode handleListResources(JsonNode id) {
+        ObjectNode res = mapper.createObjectNode();
+        ArrayNode resources = res.putArray("resources");
+
+        // List active contexts in the store
+        List<String> activeContexts = contextStore.listContexts("default");
+        for (String ctxId : activeContexts) {
+            ObjectNode r = resources.addObject();
+            r.put("uri", "jdogo://context/default/" + ctxId);
+            r.put("name", "Context: " + ctxId);
+            r.put("mimeType", "text/plain");
+            r.put("description", "JDogo 2.0 versioned execution context snapshot");
+        }
+        return createSuccessResponse(id, res);
+    }
+
+    private JsonNode handleReadResource(JsonNode id, JsonNode params) {
+        String uri = params != null && params.has("uri") ? params.get("uri").asText() : "";
+        if (!uri.startsWith("jdogo://context/")) {
+            return createErrorResponse(id, -32602, "Invalid resource URI: " + uri);
+        }
+
+        String[] parts = uri.substring("jdogo://context/".length()).split("/", 2);
+        String tenant = parts.length > 0 ? parts[0] : "default";
+        String ctxId = parts.length > 1 ? parts[1] : "";
+
+        Optional<ContextSnapshot> snapOpt = contextStore.load(tenant, ctxId);
+        if (snapOpt.isEmpty()) {
+            return createErrorResponse(id, -32602, "Resource not found: " + uri);
+        }
+
+        ContextSnapshot snapshot = snapOpt.get();
+        ObjectNode res = mapper.createObjectNode();
+        ArrayNode contents = res.putArray("contents");
+        ObjectNode content = contents.addObject();
+        content.put("uri", uri);
+        content.put("mimeType", "text/plain");
+        content.put("text", snapshot.toWireFormat());
+
+        return createSuccessResponse(id, res);
+    }
+
+    private JsonNode handleListTools(JsonNode id) {
+        ObjectNode res = mapper.createObjectNode();
+        ArrayNode tools = res.putArray("tools");
+
+        // 1. jdogo_diff
+        ObjectNode toolDiff = tools.addObject();
+        toolDiff.put("name", "jdogo_diff");
+        toolDiff.put("description", "Calculate an atomic JDogo ContextDelta between a base snapshot and a target state.");
+        ObjectNode diffSchema = toolDiff.putObject("inputSchema");
+        diffSchema.put("type", "object");
+        ObjectNode diffProps = diffSchema.putObject("properties");
+        diffProps.putObject("base_snapshot").put("type", "string").put("description", "Wire format of base snapshot");
+        diffProps.putObject("target_json").put("type", "string").put("description", "Target state as JSON string");
+        diffSchema.putArray("required").add("base_snapshot").add("target_json");
+
+        // 2. jdogo_patch
+        ObjectNode toolPatch = tools.addObject();
+        toolPatch.put("name", "jdogo_patch");
+        toolPatch.put("description", "Apply a JDogo ContextDelta to a base snapshot atomically, advancing to target version.");
+        ObjectNode patchSchema = toolPatch.putObject("inputSchema");
+        patchSchema.put("type", "object");
+        ObjectNode patchProps = patchSchema.putObject("properties");
+        patchProps.putObject("base_snapshot").put("type", "string").put("description", "Wire format of base snapshot");
+        patchProps.putObject("delta_wire").put("type", "string").put("description", "Wire format of ContextDelta");
+        patchSchema.putArray("required").add("base_snapshot").add("delta_wire");
+
+        // 3. jdogo_compress
+        ObjectNode toolCompress = tools.addObject();
+        toolCompress.put("name", "jdogo_compress");
+        toolCompress.put("description", "Compress a JSON array or object table into a compact JDogo pipe-delimited string to save tokens.");
+        ObjectNode compSchema = toolCompress.putObject("inputSchema");
+        compSchema.put("type", "object");
+        compSchema.putObject("properties").putObject("json").put("type", "string").put("description", "JSON payload to compress");
+        compSchema.putArray("required").add("json");
+
+        // 4. jdogo_tokens
+        ObjectNode toolTokens = tools.addObject();
+        toolTokens.put("name", "jdogo_tokens");
+        toolTokens.put("description", "Count exact LLM prompt tokens using OpenAI cl100k_base or o200k_base (GPT-4o).");
+        ObjectNode tokenSchema = toolTokens.putObject("inputSchema");
+        tokenSchema.put("type", "object");
+        ObjectNode tokenProps = tokenSchema.putObject("properties");
+        tokenProps.putObject("text").put("type", "string").put("description", "Input text");
+        tokenProps.putObject("encoding").put("type", "string").put("description", "Tokenizer encoding: o200k_base or cl100k_base");
+        tokenSchema.putArray("required").add("text");
+
+        return createSuccessResponse(id, res);
+    }
+
+    private JsonNode handleCallTool(JsonNode id, JsonNode params) throws Exception {
+        if (params == null || !params.has("name")) {
+            return createErrorResponse(id, -32602, "Missing tool name in params");
+        }
+        String toolName = params.get("name").asText();
+        JsonNode args = params.get("arguments");
+
+        ObjectNode content = mapper.createObjectNode();
+        content.put("type", "text");
+
+        switch (toolName) {
+            case "jdogo_diff" -> {
+                String baseWire = args.get("base_snapshot").asText();
+                String targetJson = args.get("target_json").asText();
+                ContextSnapshot base = ContextSnapshot.fromWireFormat(baseWire);
+                Map<String, Object> targetMap = mapper.readValue(targetJson, Map.class);
+                ContextDelta delta = contextEngine.diff(base, targetMap);
+                int tokens = ModelTokenizer.countTokens(delta.toWireFormat(), EncodingType.O200K_BASE);
+                content.put("text", delta.toWireFormat() + "\n# Tokens (o200k_base): " + tokens);
+            }
+            case "jdogo_patch" -> {
+                String baseWire = args.get("base_snapshot").asText();
+                String deltaWire = args.get("delta_wire").asText();
+                ContextSnapshot base = ContextSnapshot.fromWireFormat(baseWire);
+                ContextDelta delta = ContextDelta.fromWireFormat(deltaWire);
+                ContextSnapshot patched = contextEngine.apply(base, delta);
+                content.put("text", patched.toWireFormat());
+            }
+            case "jdogo_compress" -> {
+                String json = args.get("json").asText();
+                Object parsed = mapper.readValue(json, Object.class);
+                OptimizedPayload opt = optimizer.optimize(parsed);
+                content.put("text", opt.content() + "\n# Saved: " + String.format(Locale.US, "%.1f%%", opt.tokenReductionPercent()));
+            }
+            case "jdogo_tokens" -> {
+                String text = args.get("text").asText();
+                String enc = args.has("encoding") ? args.get("encoding").asText() : "o200k_base";
+                EncodingType encodingType = "cl100k_base".equalsIgnoreCase(enc) ? EncodingType.CL100K_BASE : EncodingType.O200K_BASE;
+                int count = ModelTokenizer.countTokens(text, encodingType);
+                content.put("text", String.valueOf(count));
+            }
+            default -> {
+                return createErrorResponse(id, -32601, "Unknown tool: " + toolName);
+            }
+        }
+
+        ObjectNode res = mapper.createObjectNode();
+        ArrayNode contentArr = res.putArray("content");
+        contentArr.add(content);
+        return createSuccessResponse(id, res);
+    }
+
+    /**
+     * Stdio loop for CLI or daemon usage by MCP clients.
+     */
+    public void startStdioServer(InputStream in, OutputStream out) throws IOException {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8));
+
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.trim().isEmpty()) continue;
+            String resp = handleMessage(line);
+            if (resp != null) {
+                writer.write(resp);
+                writer.newLine();
+                writer.flush();
+            }
+        }
+    }
+
+    private JsonNode createSuccessResponse(JsonNode id, JsonNode result) {
+        ObjectNode res = mapper.createObjectNode();
+        res.put("jsonrpc", "2.0");
+        res.set("id", id != null ? id : mapper.nullNode());
+        res.set("result", result);
+        return res;
+    }
+
+    private JsonNode createErrorResponse(JsonNode id, int code, String message) {
+        ObjectNode res = mapper.createObjectNode();
+        res.put("jsonrpc", "2.0");
+        res.set("id", id != null ? id : mapper.nullNode());
+        ObjectNode err = res.putObject("error");
+        err.put("code", code);
+        err.put("message", message);
+        return res;
+    }
+}

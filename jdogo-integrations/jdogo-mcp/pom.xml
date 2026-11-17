@@ -22,7 +22,28 @@
         </dependency>
         <dependency>
             <groupId>com.jdogo</groupId>
+            <artifactId>jdogo-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.jdogo</groupId>
+            <artifactId>jdogo-compact</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.jdogo</groupId>
             <artifactId>jdogo-optimizer</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.jdogo</groupId>
+            <artifactId>jdogo-context-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.jdogo</groupId>
+            <artifactId>jdogo-context-store</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>

@@ -18,5 +18,6 @@
         <module>jdogo-context-core</module>
         <module>jdogo-context-store</module>
         <module>jdogo-context-store-redis</module>
+        <module>jdogo-context-store-sqlite</module>
     </modules>
 </project>
