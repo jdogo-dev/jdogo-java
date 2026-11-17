@@ -44,7 +44,7 @@ class JDogoCliTest {
         assertThat(compactExit).isEqualTo(0);
         String compactText = compactOut.toString().trim();
         assertThat(compactText).contains("@id,name");
-        assertThat(compactText).contains("1|Alice");
+        assertThat(compactText).contains("1,Alice");
 
         // Now test decode
         Path jdogoFile = tempDir.resolve("test.jdogo");

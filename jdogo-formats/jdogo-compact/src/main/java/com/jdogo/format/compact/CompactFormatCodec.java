@@ -4,6 +4,7 @@ import com.jdogo.api.FormatMode;
 import com.jdogo.api.JDogoConfig;
 import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.codec.BuiltInCodecs;
+import com.jdogo.core.doc.DocCodec;
 import com.jdogo.core.codec.ReferenceTracker;
 import com.jdogo.core.format.FormatCodec;
 import com.jdogo.core.format.FormatCodecRegistry;
@@ -39,6 +40,12 @@ public class CompactFormatCodec implements FormatCodec {
     public void encode(Object value, Writer writer, JDogoConfig config) throws Exception {
         if (value == null) {
             writer.write("null");
+            return;
+        }
+
+        // Generic trees (Map / List / scalars) use the lossless schema-in-header document codec.
+        if (DocCodec.supports(value)) {
+            writer.write(DocCodec.encode(value));
             return;
         }
 
@@ -249,6 +256,46 @@ public class CompactFormatCodec implements FormatCodec {
     @Override
     @SuppressWarnings("unchecked")
     public <T> T decode(Reader reader, Class<T> type, Type genericType, JDogoConfig config) throws Exception {
+        StringBuilder all = new StringBuilder();
+        char[] buf = new char[8192];
+        int n;
+        while ((n = reader.read(buf)) > 0) all.append(buf, 0, n);
+        String text = all.toString();
+
+        if (isGenericTarget(type, genericType)) {
+            try {
+                return (T) DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
+            } catch (Exception e) {
+                String msg = String.valueOf(e.getMessage());
+                if (msg.startsWith("Maximum")) throw e;
+                // otherwise: payload written by an older encoder or using legacy delimiter syntax (|), fall through to the legacy reader
+            }
+        } else if (BuiltInCodecs.isScalar(type) && text.startsWith("\"")) {
+            Object v = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
+            return (T) BuiltInCodecs.parseScalar(String.valueOf(v), type);
+        }
+        return decodeLegacy(new StringReader(text), type, genericType, config);
+    }
+
+    private static boolean isGenericTarget(Class<?> type, Type genericType) {
+        if (type == Object.class || Map.class.isAssignableFrom(type)) return true;
+        if (List.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type)) {
+            if (genericType instanceof ParameterizedType pt && pt.getActualTypeArguments().length > 0) {
+                Type arg = pt.getActualTypeArguments()[0];
+                return arg == Object.class || (arg instanceof ParameterizedType apt && Map.class.isAssignableFrom((Class<?>) apt.getRawType()))
+                        || (arg instanceof Class<?> ac && Map.class.isAssignableFrom(ac));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isLegacyPayload(String text) {
+        return text.startsWith("@empty[]") || text.startsWith("@nulls[") || text.equals("null");
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T decodeLegacy(Reader reader, Class<T> type, Type genericType, JDogoConfig config) throws Exception {
         BufferedReader br = (reader instanceof BufferedReader b) ? b : new BufferedReader(reader);
         String firstLine = br.readLine();
         if (firstLine == null || firstLine.isBlank()) return null;

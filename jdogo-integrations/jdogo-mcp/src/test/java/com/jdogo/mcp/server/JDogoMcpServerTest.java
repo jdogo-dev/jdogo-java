@@ -127,7 +127,7 @@ class JDogoMcpServerTest {
         String compResp = server.handleMessage(compReq);
         JsonNode compNode = mapper.readTree(compResp);
         String compText = compNode.get("result").get("content").get(0).get("text").asText();
-        assertThat(compText).contains("1|Alice");
+        assertThat(compText).contains("1,Alice");
 
         // 3. Call jdogo_tokens
         String tokenReq = """

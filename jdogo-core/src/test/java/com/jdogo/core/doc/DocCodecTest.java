@@ -1,0 +1,227 @@
+package com.jdogo.core.doc;
+
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class DocCodecTest {
+
+    // ------------------------------------------------------------ helpers
+
+    static boolean same(Object a, Object b) {
+        if (a == null || b == null) return a == b;
+        if (a instanceof Number x && b instanceof Number y) {
+            return new BigDecimal(x.toString()).compareTo(new BigDecimal(y.toString())) == 0;
+        }
+        if (a instanceof Map<?, ?> m && b instanceof Map<?, ?> n) {
+            if (m.size() != n.size()) return false;
+            Iterator<? extends Map.Entry<?, ?>> i = m.entrySet().iterator(), j = n.entrySet().iterator();
+            while (i.hasNext()) {
+                Map.Entry<?, ?> e = i.next(), f = j.next();
+                if (!Objects.equals(e.getKey(), f.getKey()) || !same(e.getValue(), f.getValue())) return false;
+            }
+            return true;
+        }
+        if (a instanceof List<?> l && b instanceof List<?> k) {
+            if (l.size() != k.size()) return false;
+            for (int i = 0; i < l.size(); i++) if (!same(l.get(i), k.get(i))) return false;
+            return true;
+        }
+        return a.equals(b) && a.getClass() == b.getClass();
+    }
+
+    static void roundTrip(Object v) {
+        String wire = DocCodec.encode(v);
+        Object back = DocCodec.decode(wire, 1000, 1_000_000);
+        assertThat(same(v, back)).as("wire:\n%s\nexpected: %s\nactual:   %s", wire, v, back).isTrue();
+    }
+
+    static Map<String, Object> obj(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+
+    // ------------------------------------------------------------ curated edge cases
+
+    @Test
+    void scalarsAndEmpties() {
+        for (Object v : new Object[]{null, "", " ", "x", "42", 42, 3.5, true, false, "null", "true", "~", "@x", "a,b|c", "q\"uote", "line\nbreak",
+                new ArrayList<>(), new LinkedHashMap<>(), List.of(List.of()), List.of(new LinkedHashMap<>(), new LinkedHashMap<>()),
+                Arrays.asList(1, "a", null, true, obj("k", "v"), List.of(1, 2, 3), 2.5, "")}) {
+            roundTrip(v);
+        }
+    }
+
+    @Test
+    void singleRowStaysAList() {
+        Object back = DocCodec.decode(DocCodec.encode(List.of(obj("a", 1, "b", "two"))), 100, 1000);
+        assertThat(back).isInstanceOf(List.class);
+    }
+
+    @Test
+    void ambiguousStringsAndNumbers() {
+        List<Object> rows = new ArrayList<>();
+        String[] s = {"null", "true", "false", "123", "007", "1e5", "-0", "3.0", "", " padded ", "0x1F", "NaN", "Infinity", "~", "[]", "{}", ".5", "-.5", "1.", "+1", "\u200bz"};
+        for (int i = 0; i < s.length; i++) rows.add(obj("id", i, "v", s[i]));
+        roundTrip(rows);
+        Object[] nums = {new BigInteger("9007199254740993"), Long.MAX_VALUE, Long.MIN_VALUE, new BigDecimal("1e308"), new BigDecimal("0.0000001"),
+                new BigDecimal("123456789.123456789"), -5, 0, new BigDecimal("3.0"), 3, 0.1, 0.5, -0.5, 1.0E10, 12345.678, new BigDecimal("-0.25")};
+        List<Object> nr = new ArrayList<>();
+        for (int i = 0; i < nums.length; i++) nr.add(obj("id", i, "n", nums[i]));
+        roundTrip(nr);
+        roundTrip(Arrays.asList(nums));
+    }
+
+    @Test
+    void oddKeysAndSparse() {
+        List<Object> rows = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            rows.add(obj("a.b", i, "with space", "s" + i, "ключ", "u", "colon:key", i, "", "e" + i, "123", i, "@id", "x", "~t", "t", "k=v", 1, "k;v", 2, "(p)", 3, "a?", 4, "a+", 5, "a^", 6));
+        }
+        roundTrip(rows);
+        List<Object> sparse = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            Map<String, Object> m = obj("id", i);
+            if (i % 2 == 0) m.put("a", i % 4 == 0 ? null : i);
+            if (i % 3 == 0) m.put("b", "text " + i);
+            sparse.add(m);
+        }
+        roundTrip(sparse);
+    }
+
+    @Test
+    void nestedShapes() {
+        List<Object> rows = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            List<Object> conds = new ArrayList<>();
+            for (int k = 0; k < i % 3; k++) conds.add(obj("code", "C" + k, "display", "Cond " + k, "onset", 2000 + i));
+            rows.add(obj("id", "pt-" + (100 + i), "name", obj("given", "G" + i, "family", "F"), "conditions", conds,
+                    "maybe", i % 4 == 0 ? null : obj("x", i), "opt", i % 5 == 0 ? obj("y", 1) : null,
+                    "calls", i % 2 == 0 ? Arrays.asList(obj("id", "c" + i, "fn", obj("name", "f", "args", obj("a", i))), null) : List.of(),
+                    "vitals", obj("bp", obj("sys", 100 + i, "dia", 70), "hr", 60)));
+        }
+        roundTrip(rows);
+    }
+
+    @Test
+    void keyOrderConflictFallsBackLosslessly() {
+        roundTrip(List.of(obj("a", 1, "b", 2), obj("b", 3, "a", 4)));
+        roundTrip(List.of(obj("a", 1, "b", 2), obj("a", 3, "c", 9, "b", 4), obj("c", 1)));
+    }
+
+    @Test
+    void keyedAndMatrix() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < 10; i++) m.put("user-" + i, obj("plan", i % 2 == 0 ? "free" : "pro", "n", i));
+        m.put("we|ird,key", obj("plan", "x", "n", 1));
+        m.put("", obj("plan", "y", "n", 2));
+        roundTrip(m);
+        List<Object> mat = new ArrayList<>();
+        for (int i = 0; i < 5; i++) mat.add(Arrays.asList(0.5 + i, -0.25, "s,t", null, true));
+        roundTrip(mat);
+    }
+
+    @Test
+    void deltaDictPrefixConst() {
+        List<Object> rows = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            rows.add(obj("ts", 1_760_000_000L + i * 3, "sensor", "temp-01", "status", i % 7 == 0 ? "WARN-LONG-STATUS" : "OK-LONG-STATUS", "ord", "ord-" + (9100 + i), "msg", "msg_0" + i, "v", i * 0.1));
+        }
+        roundTrip(rows);
+        String wire = DocCodec.encode(rows);
+        assertThat(wire).contains("sensor=temp-01").contains("ts+");
+    }
+
+    // ------------------------------------------------------------ fuzz
+
+    private static final String[] POOL = {"a", "b", "c", "id", "name", "x y", "", "k:v", "@", "~", "a.b", "é", "日本", "ok", "WARN", "OK", "pt-", "ord-1", "ord-2"};
+    private static final String[] STR = {"hello", "", " ", "null", "true", "1", "1.5", "-3", "007", "a,b", "a|b", "q\"q", "back\\slash", "nl\nnl", "tab\t", "[x]", "{y}", "(z)", "x;y",
+            "~", "@h", "ok", "OK", "WARN", "pt-100", "pt-101", "pt-102", "ord-9", "ord-10", "ord-11", "日本語", "😀", "e\u0301", "\u0001", "+", "^p", "=v", " lead", "trail "};
+
+    private static Object scalar(Random r) {
+        return switch (r.nextInt(9)) {
+            case 0 -> null;
+            case 1 -> r.nextBoolean();
+            case 2 -> r.nextInt(2000) - 1000;
+            case 3 -> r.nextLong();
+            case 4 -> Math.round(r.nextDouble() * 1000) / 10.0;
+            case 5 -> new BigDecimal(r.nextInt(100000)).movePointLeft(r.nextInt(8));
+            default -> STR[r.nextInt(STR.length)];
+        };
+    }
+
+    private static Object tree(Random r, int depth) {
+        int c = r.nextInt(depth <= 0 ? 1 : 6);
+        if (c <= 1) return scalar(r);
+        if (c <= 3) {
+            List<Object> l = new ArrayList<>();
+            int n = r.nextInt(5);
+            for (int i = 0; i < n; i++) l.add(tree(r, depth - 1));
+            return l;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        int n = r.nextInt(5);
+        for (int i = 0; i < n; i++) m.put(POOL[r.nextInt(POOL.length)], tree(r, depth - 1));
+        return m;
+    }
+
+    /** Table-like data with shared shapes, which exercises the header machinery harder. */
+    private static Object table(Random r) {
+        String[] cols = new String[1 + r.nextInt(6)];
+        for (int i = 0; i < cols.length; i++) cols[i] = POOL[r.nextInt(POOL.length)] + (r.nextBoolean() ? "" : i);
+        int rows = 1 + r.nextInt(30);
+        List<Object> out = new ArrayList<>();
+        long ts = r.nextInt(100000);
+        for (int i = 0; i < rows; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (int c = 0; c < cols.length; c++) {
+                if (r.nextInt(10) == 0) continue;
+                Object v = switch (c % 5) {
+                    case 0 -> ts += r.nextInt(5);
+                    case 1 -> STR[20 + r.nextInt(8)];
+                    case 2 -> r.nextInt(4) == 0 ? null : (Object) r.nextInt(100);
+                    case 3 -> r.nextInt(3) == 0 ? tree(r, 2) : "same-const-value";
+                    default -> r.nextInt(3) == 0 ? obj("p", r.nextInt(3), "q", STR[r.nextInt(STR.length)]) : Arrays.asList(obj("z", r.nextInt(9), "w", "ww"), obj("z", 1, "w", "ww"));
+                };
+                m.put(cols[c], v);
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    @Test
+    void fuzzRandomTrees() {
+        Random r = new Random(20260717);
+        for (int i = 0; i < 20000; i++) roundTrip(tree(r, 4));
+    }
+
+    @Test
+    void fuzzTables() {
+        Random r = new Random(7);
+        for (int i = 0; i < 6000; i++) roundTrip(table(r));
+    }
+
+    @Test
+    void fuzzNestedTables() {
+        Random r = new Random(99);
+        for (int i = 0; i < 4000; i++) {
+            List<Object> rows = new ArrayList<>();
+            int n = 1 + r.nextInt(12);
+            for (int k = 0; k < n; k++) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", k);
+                m.put("o", r.nextInt(4) == 0 ? null : r.nextInt(5) == 0 ? new LinkedHashMap<>() : obj("p", STR[r.nextInt(STR.length)], "q", obj("r", r.nextInt(3), "s", tree(r, 1))));
+                if (r.nextBoolean()) m.put("l", r.nextInt(3) == 0 ? new ArrayList<>() : Arrays.asList(obj("a", STR[r.nextInt(STR.length)], "b", r.nextInt(3)), r.nextBoolean() ? null : obj("a", "x", "b", 2), obj("a", "y")));
+                rows.add(m);
+            }
+            roundTrip(rows);
+            roundTrip(obj("rows", rows, "meta", obj("n", n)));
+        }
+    }
+}
