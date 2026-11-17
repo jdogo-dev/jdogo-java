@@ -46,6 +46,19 @@ public class RedisContextStore implements ContextStore {
         return new RedisContextStore("jdogo:context:", ttlSeconds, client);
     }
 
+    /**
+     * Attempts to connect to a live Redis server via TCP socket; falls back gracefully to in-memory mode if unreachable.
+     */
+    public static RedisContextStore connectOrFallback(String host, int port, long ttlSeconds) {
+        if (SocketRedisAdapter.isAvailable(host, port, 1000)) {
+            log.info("Connected successfully to Redis server at {}:{}", host, port);
+            return new RedisContextStore("jdogo:context:", ttlSeconds, new SocketRedisAdapter(host, port));
+        } else {
+            log.info("Redis server not reachable at {}:{}. Falling back to high-speed in-memory simulation.", host, port);
+            return new RedisContextStore("jdogo:context:", ttlSeconds, new InMemoryRedisAdapter());
+        }
+    }
+
     @Override
     public void save(ContextSnapshot snapshot) {
         String tenant = snapshot.getTenantId();
