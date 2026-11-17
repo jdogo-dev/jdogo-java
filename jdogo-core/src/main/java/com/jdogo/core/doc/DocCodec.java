@@ -1,0 +1,1237 @@
+package com.jdogo.core.doc;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.*;
+
+/**
+ * JDogo document codec: a lossless, order-preserving encoding of generic JSON-like trees
+ * (Map / List / String / Number / Boolean / null).
+ *
+ * <p>Layout. The first line of a structured document is a header that carries the whole
+ * structure; the following lines carry only data, one row per line, cells separated by {@code ,} (array elements by {@code ;}).
+ *
+ * <pre>
+ *   @id,name,addr{city,zip},tags,conds[]{code,onset}    list of rows
+ *   @=a,b,c{d,e}                                         single object
+ *   @{}plan,seats                                        object of records, key is the first cell
+ *   @[]                                                  list of scalar lists, one per line
+ * </pre>
+ *
+ * <p>Header field suffixes: {@code {..}} nested object, {@code ?{..}} nullable or optional object,
+ * {@code []{..}} array of objects, {@code []?{..}} same with null elements, {@code =V} constant column,
+ * {@code @a;b;c} dictionary column, {@code ^PFX} common prefix, {@code +} delta column.
+ *
+ * <p>An empty cell means "key absent", {@code ~} means null, so sparse rows round-trip exactly.
+ * Strings that could be misread as another type are quoted, numbers keep their exact text.
+ * Anything that is not table shaped falls back to a compact inline form ({@code [a,b]}, {@code {k:v}}).
+ */
+public final class DocCodec {
+
+    private DocCodec() {}
+
+    private static final Object ABSENT = new Object();
+
+    // ------------------------------------------------------------------ support check
+
+    public static boolean supports(Object v) {
+        return supports(v, 0);
+    }
+
+    private static boolean supports(Object v, int depth) {
+        if (depth > 2000) return false;
+        if (v == null || v instanceof String || v instanceof Boolean) return true;
+        if (v instanceof Number) {
+            return v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte
+                    || v instanceof BigInteger || v instanceof BigDecimal || v instanceof Double || v instanceof Float;
+        }
+        if (v instanceof Collection<?> c) {
+            for (Object o : c) if (!supports(o, depth + 1)) return false;
+            return true;
+        }
+        if (v instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (!(e.getKey() instanceof String)) return false;
+                if (!supports(e.getValue(), depth + 1)) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ field model
+
+    private static final int ANY = 0, OBJ = 1, ARR = 2, CONST = 3, DICT = 4, PREFIX = 5, DELTA = 6;
+
+    private static final class Field {
+        final String name;
+        int kind = ANY;
+        List<Field> sub;
+        boolean wrapped;
+        Object constVal;
+        List<String> dict;
+        Map<String, Integer> dictIndex;
+        String prefix;
+        boolean delta;
+        long prev;
+
+        Field(String name) {
+            this.name = name;
+        }
+    }
+
+    private static final class Opts {
+        final boolean nest;
+        final boolean opt;
+        boolean sawNested;
+
+        Opts(boolean nest, boolean opt) {
+            this.nest = nest;
+            this.opt = opt;
+        }
+
+        boolean nest() { return nest; }
+
+        boolean opt() { return opt; }
+    }
+
+    // ------------------------------------------------------------------ encode
+
+    public static String encode(Object v) {
+        Opts first = new Opts(true, true);
+        String best = encodeWith(v, first);
+        if (best != null && first.sawNested) {
+            // nested shapes are usually a win, but a flat table with inline children can be shorter
+            String flat = encodeWith(v, new Opts(false, true));
+            if (flat != null && flat.length() < best.length()) best = flat;
+        }
+        if (best == null || best.length() < 256) {
+            String inline = encodeInlineTop(v);
+            if (best == null || inline.length() <= best.length()) best = inline;
+        }
+        return best;
+    }
+
+    /**
+     * Progressive build-up of the final encoding, for explanations and demos:
+     * flat table, then nested structure hoisted into the header, then value transforms.
+     * Each entry is {key, label, text}; stages that do not shrink the output are skipped.
+     */
+    public static List<String[]> stages(Object v) {
+        List<String[]> out = new ArrayList<>();
+        String flat = encodeWith(v, new Opts(false, false));
+        String nested = encodeWith(v, new Opts(true, false));
+        String full = encode(v);
+        String prev = null;
+        String[][] cand = {{"flat", "Header + rows", flat}, {"nested", "+ Child structure in header", nested}, {"values", "+ Value transforms", full}};
+        for (String[] c : cand) {
+            if (c[2] == null) continue;
+            if (prev != null && c[2].length() >= prev.length()) continue;
+            out.add(c);
+            prev = c[2];
+        }
+        if (out.isEmpty() || !out.get(out.size() - 1)[2].equals(full)) out.add(new String[]{"values", "Final", full});
+        return out;
+    }
+
+    private static String encodeInlineTop(Object v) {
+        StringBuilder sb = new StringBuilder();
+        writeInline(sb, v, false, true);
+        return sb.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String encodeWith(Object v, Opts o) {
+        if (v instanceof Collection<?> coll) {
+            if (coll.isEmpty()) return null;
+            boolean allMaps = true, allLists = true;
+            for (Object e : coll) {
+                if (!(e instanceof Map<?, ?>)) allMaps = false;
+                if (!(e instanceof Collection<?>)) allLists = false;
+            }
+            if (allMaps) {
+                List<Map<?, ?>> maps = new ArrayList<>();
+                for (Object e : coll) maps.add((Map<?, ?>) e);
+                List<Field> fields = buildFields(maps, o);
+                if (fields == null || cellCount(fields) == 0) return null;
+                return table("@", fields, maps, null);
+            }
+            if (allLists && coll.size() >= 2) return matrix((Collection<Collection<?>>) (Collection<?>) coll);
+            return null;
+        }
+        if (v instanceof Map<?, ?> map) {
+            if (map.isEmpty()) return null;
+            boolean allMaps = map.size() >= 2;
+            if (allMaps) for (Object e : map.values()) if (!(e instanceof Map<?, ?>)) { allMaps = false; break; }
+            if (allMaps) {
+                List<Map<?, ?>> maps = new ArrayList<>();
+                for (Object e : map.values()) maps.add((Map<?, ?>) e);
+                List<Field> fields = buildFields(maps, o);
+                if (fields != null && cellCount(fields) > 0) {
+                    return table("@{}", fields, maps, new ArrayList<>(map.keySet()));
+                }
+            }
+            List<Map<?, ?>> one = List.of(map);
+            List<Field> fields = buildFields(one, o);
+            if (fields == null || cellCount(fields) == 0) return null;
+            return table("@=", fields, one, null);
+        }
+        return null;
+    }
+
+    private static String matrix(Collection<Collection<?>> rows) {
+        for (Collection<?> r : rows) {
+            if (r.isEmpty()) return null;
+            for (Object x : r) if (x instanceof Map<?, ?> || x instanceof Collection<?>) return null;
+        }
+        StringBuilder sb = new StringBuilder("@[]");
+        for (Collection<?> r : rows) {
+            sb.append('\n');
+            int i = 0;
+            for (Object x : r) {
+                if (i++ > 0) sb.append(',');
+                writeInline(sb, x, false, false);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String table(String lead, List<Field> fields, List<Map<?, ?>> rows, List<Object> keys) {
+        StringBuilder sb = new StringBuilder(lead);
+        writeSpecs(sb, fields);
+        resetState(fields);
+        for (int r = 0; r < rows.size(); r++) {
+            int mark = sb.length();
+            sb.append('\n');
+            int lineStart = sb.length();
+            boolean[] started = new boolean[1];
+            if (keys != null) {
+                writeRawString(sb, (String) keys.get(r), false, false);
+                started[0] = true;
+            }
+            writeFields(sb, fields, rows.get(r), started, false);
+            if (sb.length() == lineStart) return null; // blank row would be ambiguous
+        }
+        return sb.toString();
+    }
+
+    private static void resetState(List<Field> fields) {
+        for (Field f : fields) {
+            f.prev = 0;
+            if (f.sub != null) resetState(f.sub);
+        }
+    }
+
+    // ---- shape inference
+
+    private static List<String> unionKeys(List<Map<?, ?>> maps) {
+        List<String> u = new ArrayList<>();
+        Map<String, Integer> seenSet = new HashMap<>();
+        for (Map<?, ?> m : maps) {
+            int last = -1;
+            for (Object ko : m.keySet()) {
+                String k = (String) ko;
+                Integer idx = seenSet.get(k);
+                if (idx != null) {
+                    if (idx <= last) return null; // key order conflict
+                    last = idx;
+                } else if (last + 1 == u.size()) {
+                    u.add(k);
+                    last = u.size() - 1;
+                    seenSet.put(k, last);
+                } else {
+                    u.add(last + 1, k);
+                    last = last + 1;
+                    for (int i = last; i < u.size(); i++) seenSet.put(u.get(i), i);
+                }
+            }
+        }
+        return u;
+    }
+
+    private static List<Field> buildFields(List<Map<?, ?>> maps, Opts o) {
+        List<String> keys = unionKeys(maps);
+        if (keys == null) return null;
+        List<Field> out = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            List<Object> vals = new ArrayList<>(maps.size());
+            for (Map<?, ?> m : maps) vals.add(m.containsKey(key) ? m.get(key) : ABSENT);
+            Field f = buildField(key, vals, o);
+            if (f == null) f = new Field(key);
+            out.add(f);
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Field buildField(String name, List<Object> vals, Opts o) {
+        boolean hasAbsent = false, hasNull = false;
+        List<Object> present = new ArrayList<>(vals.size());
+        List<Object> nonNull = new ArrayList<>(vals.size());
+        for (Object v : vals) {
+            if (v == ABSENT) { hasAbsent = true; continue; }
+            present.add(v);
+            if (v == null) hasNull = true; else nonNull.add(v);
+        }
+        if (o.nest() && !nonNull.isEmpty()) {
+            boolean allMaps = true, allLists = true;
+            for (Object v : nonNull) {
+                if (!(v instanceof Map<?, ?>)) allMaps = false;
+                if (!(v instanceof List<?>)) allLists = false;
+            }
+            if (allMaps) {
+                List<Map<?, ?>> ms = new ArrayList<>();
+                for (Object v : nonNull) ms.add((Map<?, ?>) v);
+                List<Field> sub = buildFields(ms, o);
+                if (sub != null && !sub.isEmpty()) {
+                    Field f = new Field(name);
+                    f.kind = OBJ;
+                    f.sub = sub;
+                    f.wrapped = hasAbsent || hasNull;
+                    o.sawNested = true;
+                    return f;
+                }
+            } else if (allLists) {
+                List<Map<?, ?>> elems = new ArrayList<>();
+                boolean nullElem = false, bad = false;
+                for (Object v : nonNull) {
+                    for (Object e : (List<?>) v) {
+                        if (e == null) nullElem = true;
+                        else if (e instanceof Map<?, ?> em) elems.add(em);
+                        else { bad = true; break; }
+                    }
+                    if (bad) break;
+                }
+                if (!bad && !elems.isEmpty()) {
+                    List<Field> sub = buildFields(elems, o);
+                    if (sub != null && !sub.isEmpty()) {
+                        Field f = new Field(name);
+                        f.kind = ARR;
+                        f.sub = sub;
+                        f.wrapped = nullElem || cellCount(sub) <= 1;
+                        o.sawNested = true;
+                        return f;
+                    }
+                }
+            }
+        }
+        Field f = new Field(name);
+        if (o.opt() && !hasAbsent && present.size() >= 2) optimizeLeaf(f, present);
+        return f;
+    }
+
+    // ---- leaf optimisation: const / delta / dictionary / prefix
+
+    private static void optimizeLeaf(Field f, List<Object> vals) {
+        Object first = vals.get(0);
+        boolean allEq = true;
+        for (Object v : vals) if (!Objects.equals(first, v)) { allEq = false; break; }
+        if (allEq) {
+            f.kind = CONST;
+            f.constVal = first;
+            return;
+        }
+        boolean allInt = vals.size() >= 4, allStr = true;
+        for (Object v : vals) {
+            if (!(v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte)) allInt = false;
+            if (!(v instanceof String)) allStr = false;
+        }
+        if (allInt) {
+            long[] d = deltas(vals, 0);
+            if (d != null) {
+                int plain = 0, dc = 0;
+                long prev = 0;
+                for (Object v : vals) plain += (digits(((Number) v).longValue()) + 2) / 3;
+                for (long x : d) dc += (digits(x) + 2) / 3;
+                if (dc <= plain * 0.7) {
+                    f.kind = DELTA;
+                    return;
+                }
+            }
+            return;
+        }
+        if (!allStr) return;
+        int n = vals.size();
+        double plain = 0;
+        for (Object v : vals) plain += tokEstStr((String) v);
+        // dictionary
+        double bestCost = plain * 0.8;
+        int bestKind = ANY;
+        Map<String, Integer> distinct = new LinkedHashMap<>();
+        for (Object v : vals) distinct.merge((String) v, 1, Integer::sum);
+        if (n >= 4 && distinct.size() <= 99 && distinct.size() * 2 <= n) {
+            double dc = 0;
+            for (String k : distinct.keySet()) dc += tokEstStr(k) + 1;
+            for (Object v : vals) dc += 1;
+            if (dc < bestCost) { bestCost = dc; bestKind = DICT; }
+        }
+        // prefix (optionally with numeric delta on the suffix)
+        String lcp = (String) first;
+        for (Object v : vals) {
+            String s = (String) v;
+            int k = 0, m = Math.min(lcp.length(), s.length());
+            while (k < m && lcp.charAt(k) == s.charAt(k)) k++;
+            lcp = lcp.substring(0, k);
+            if (lcp.isEmpty()) break;
+        }
+        boolean prefixDelta = false;
+        if (n >= 3 && lcp.length() >= 2) {
+            // never split inside a surrogate pair
+            if (Character.isHighSurrogate(lcp.charAt(lcp.length() - 1))) lcp = lcp.substring(0, lcp.length() - 1);
+        }
+        if (n >= 3 && lcp.length() >= 2) {
+            List<Object> suffixes = new ArrayList<>();
+            boolean ints = true;
+            double pc = tokEst(rawPrefix(lcp)) + 1;
+            for (Object v : vals) {
+                String suf = ((String) v).substring(lcp.length());
+                if (!canonicalInt(suf)) ints = false;
+                suffixes.add(suf);
+                pc += tokEstStr(suf);
+            }
+            double pd = Double.MAX_VALUE;
+            if (ints) {
+                List<Object> longs = new ArrayList<>();
+                for (Object s : suffixes) longs.add(Long.parseLong((String) s));
+                long[] d = deltas(longs, 0);
+                if (d != null) {
+                    pd = tokEst(rawPrefix(lcp)) + 2;
+                    for (long x : d) pd += (digits(x) + 2) / 3;
+                }
+            }
+            if (pd < pc && pd < bestCost) { bestCost = pd; bestKind = PREFIX; prefixDelta = true; }
+            else if (pc < bestCost) { bestCost = pc; bestKind = PREFIX; prefixDelta = false; }
+        }
+        if (bestKind == DICT) {
+            f.kind = DICT;
+            f.dict = new ArrayList<>(distinct.keySet());
+            f.dictIndex = new HashMap<>();
+            for (int i = 0; i < f.dict.size(); i++) f.dictIndex.put(f.dict.get(i), i);
+        } else if (bestKind == PREFIX) {
+            f.kind = PREFIX;
+            f.prefix = lcp;
+            f.delta = prefixDelta;
+        }
+    }
+
+    private static long[] deltas(List<Object> vals, long start) {
+        long[] d = new long[vals.size()];
+        long prev = start;
+        try {
+            for (int i = 0; i < d.length; i++) {
+                long cur = ((Number) vals.get(i)).longValue();
+                d[i] = Math.subtractExact(cur, prev);
+                prev = cur;
+            }
+        } catch (ArithmeticException e) {
+            return null;
+        }
+        return d;
+    }
+
+    private static boolean canonicalInt(String s) {
+        int n = s.length();
+        if (n == 0 || n > 17) return false;
+        if (n > 1 && s.charAt(0) == '0') return false;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private static int digits(long x) {
+        if (x == Long.MIN_VALUE) return 20;
+        int n = x < 0 ? 1 : 0;
+        long a = Math.abs(x);
+        do { n++; a /= 10; } while (a != 0);
+        return n;
+    }
+
+    private static int tokEstStr(String s) {
+        return tokEst(s) + (needsQuoteRaw(s, false, false) ? 2 : 0);
+    }
+
+    /** Rough BPE cost model used only to decide whether a transform is worth it. */
+    private static int tokEst(String s) {
+        int tokens = 0, i = 0, n = s.length();
+        while (i < n) {
+            char c = s.charAt(i);
+            int j = i;
+            if (c >= '0' && c <= '9') {
+                while (j < n && s.charAt(j) >= '0' && s.charAt(j) <= '9') j++;
+                tokens += (j - i + 2) / 3;
+            } else if (Character.isLetter(c)) {
+                while (j < n && Character.isLetter(s.charAt(j))) j++;
+                tokens += Math.max(1, (j - i + 3) / 5);
+            } else {
+                j++;
+                tokens++;
+            }
+            i = j;
+        }
+        return tokens;
+    }
+
+    private static int cellCount(List<Field> fields) {
+        int c = 0;
+        for (Field f : fields) {
+            if (f.kind == CONST) continue;
+            if (f.kind == OBJ && !f.wrapped) c += cellCount(f.sub);
+            else c++;
+        }
+        return c;
+    }
+
+    // ---- header writer
+
+    private static void writeSpecs(StringBuilder sb, List<Field> fields) {
+        for (int i = 0; i < fields.size(); i++) {
+            if (i > 0) sb.append(',');
+            Field f = fields.get(i);
+            writeKey(sb, f.name);
+            switch (f.kind) {
+                case OBJ -> {
+                    if (f.wrapped) sb.append('?');
+                    sb.append('{');
+                    writeSpecs(sb, f.sub);
+                    sb.append('}');
+                }
+                case ARR -> {
+                    sb.append("[]");
+                    if (f.wrapped) sb.append('?');
+                    sb.append('{');
+                    writeSpecs(sb, f.sub);
+                    sb.append('}');
+                }
+                case CONST -> {
+                    sb.append('=');
+                    writeInline(sb, f.constVal, false, false);
+                }
+                case DICT -> {
+                    sb.append('@');
+                    for (int k = 0; k < f.dict.size(); k++) {
+                        if (k > 0) sb.append(';');
+                        writeRawString(sb, f.dict.get(k), false, false);
+                    }
+                }
+                case PREFIX -> {
+                    sb.append('^').append(rawPrefix(f.prefix));
+                    if (f.delta) sb.append('+');
+                }
+                case DELTA -> sb.append('+');
+                default -> { }
+            }
+        }
+    }
+
+    private static String rawPrefix(String p) {
+        StringBuilder sb = new StringBuilder();
+        if (needsQuoteRaw(p, false, true)) quote(sb, p); else sb.append(p);
+        return sb.toString();
+    }
+
+    private static String quotedRaw(String s) {
+        StringBuilder sb = new StringBuilder();
+        writeRawString(sb, s, false, false);
+        return sb.toString();
+    }
+
+    // ---- row writer
+
+    private static void sep(StringBuilder sb, boolean[] started) {
+        if (started[0]) sb.append(',');
+        started[0] = true;
+    }
+
+    private static void writeFields(StringBuilder sb, List<Field> fields, Map<?, ?> m, boolean[] started, boolean inWrap) {
+        for (Field f : fields) {
+            if (f.kind == CONST) continue;
+            boolean present = m.containsKey(f.name);
+            Object v = present ? m.get(f.name) : ABSENT;
+            switch (f.kind) {
+                case OBJ -> {
+                    if (!f.wrapped) {
+                        writeFields(sb, f.sub, (Map<?, ?>) v, started, inWrap);
+                    } else {
+                        sep(sb, started);
+                        if (v == ABSENT) break;
+                        if (v == null) { sb.append('~'); break; }
+                        sb.append('(');
+                        writeFields(sb, f.sub, (Map<?, ?>) v, new boolean[1], true);
+                        sb.append(')');
+                    }
+                }
+                case ARR -> {
+                    sep(sb, started);
+                    if (v == ABSENT) break;
+                    if (v == null) { sb.append('~'); break; }
+                    sb.append('[');
+                    int i = 0;
+                    for (Object e : (List<?>) v) {
+                        if (i++ > 0) sb.append(';');
+                        if (f.wrapped) {
+                            if (e == null) { sb.append('~'); continue; }
+                            sb.append('(');
+                            writeFields(sb, f.sub, (Map<?, ?>) e, new boolean[1], true);
+                            sb.append(')');
+                        } else {
+                            writeFields(sb, f.sub, (Map<?, ?>) e, new boolean[1], inWrap);
+                        }
+                    }
+                    sb.append(']');
+                }
+                default -> {
+                    sep(sb, started);
+                    if (v == ABSENT) break;
+                    writeLeaf(sb, f, v, inWrap);
+                }
+            }
+        }
+    }
+
+    private static void writeLeaf(StringBuilder sb, Field f, Object v, boolean inWrap) {
+        switch (f.kind) {
+            case DICT -> sb.append(f.dictIndex.get((String) v));
+            case PREFIX -> {
+                String suf = ((String) v).substring(f.prefix.length());
+                if (f.delta) {
+                    long cur = Long.parseLong(suf);
+                    sb.append(cur - f.prev);
+                    f.prev = cur;
+                } else {
+                    writeRawString(sb, suf, inWrap, false);
+                }
+            }
+            case DELTA -> {
+                long cur = ((Number) v).longValue();
+                sb.append(cur - f.prev);
+                f.prev = cur;
+            }
+            default -> writeInline(sb, v, inWrap, false);
+        }
+    }
+
+    // ---- inline values
+
+    private static void writeInline(StringBuilder sb, Object v, boolean inWrap, boolean top) {
+        if (v == null) { sb.append('~'); return; }
+        if (v instanceof String s) { writeString(sb, s, inWrap, top); return; }
+        if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
+        if (v instanceof Number n) {
+            String t = numToken(n);
+            if (t == null) quote(sb, n.toString()); else sb.append(t);
+            return;
+        }
+        if (v instanceof Collection<?> c) {
+            sb.append('[');
+            int i = 0;
+            for (Object e : c) {
+                if (i++ > 0) sb.append(',');
+                writeInline(sb, e, inWrap, false);
+            }
+            sb.append(']');
+            return;
+        }
+        if (v instanceof Map<?, ?> m) {
+            sb.append('{');
+            int i = 0;
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (i++ > 0) sb.append(',');
+                writeKey(sb, (String) e.getKey());
+                sb.append(':');
+                writeInline(sb, e.getValue(), inWrap, false);
+            }
+            sb.append('}');
+            return;
+        }
+        throw new IllegalArgumentException("Unsupported value: " + v.getClass());
+    }
+
+    private static String numToken(Number n) {
+        String s;
+        if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte || n instanceof BigInteger) {
+            return n.toString();
+        } else if (n instanceof BigDecimal bd) {
+            if (bd.scale() > 0) {
+                BigDecimal st = bd.stripTrailingZeros();
+                if (st.scale() <= 0 && st.precision() - st.scale() <= 18) return st.toBigInteger().toString();
+            }
+            s = bd.toString();
+        } else if (n instanceof Float fl) {
+            if (fl.isNaN() || fl.isInfinite()) return null;
+            float f = fl;
+            if (f == Math.rint(f) && Math.abs(f) < 1e7f) return Long.toString((long) f);
+            s = Float.toString(f);
+        } else {
+            double d = n.doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) return null;
+            if (d == Math.rint(d) && Math.abs(d) < 1e15) return Long.toString((long) d);
+            s = Double.toString(d);
+        }
+        if (s.startsWith("0.")) return s.substring(1);
+        if (s.startsWith("-0.")) return "-" + s.substring(2);
+        return s;
+    }
+
+    private static void writeString(StringBuilder sb, String s, boolean inWrap, boolean top) {
+        if (needsQuoteValue(s, inWrap, top)) quote(sb, s); else sb.append(s);
+    }
+
+    /** Strings that are never interpreted (dictionary entries, prefix and suffix cells, row keys). */
+    private static void writeRawString(StringBuilder sb, String s, boolean inWrap, boolean top) {
+        if (needsQuoteRaw(s, inWrap, false)) quote(sb, s); else sb.append(s);
+    }
+
+    private static boolean unsafeChar(char ch, boolean inWrap) {
+        return ch < 0x20 || ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
+                || ch == '"' || ch == '\\' || ch == ';' || (inWrap && (ch == '(' || ch == ')'));
+    }
+
+    private static boolean needsQuoteRaw(String s, boolean inWrap, boolean prefix) {
+        if (s.isEmpty()) return true;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (unsafeChar(ch, inWrap) || (prefix && ch == '+')) return true;
+        }
+        return false;
+    }
+
+    private static boolean needsQuoteValue(String s, boolean inWrap, boolean top) {
+        if (s.isEmpty()) return true;
+        if (top && s.charAt(0) == '@') return true;
+        for (int i = 0; i < s.length(); i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
+        if (s.equals("~") || s.equals("true") || s.equals("false") || s.equals("null")) return true;
+        return looksNumeric(s);
+    }
+
+    private static boolean looksNumeric(String s) {
+        int n = s.length(), i = 0;
+        if (n == 0) return false;
+        if (s.charAt(0) == '-') i++;
+        int ds = i;
+        while (i < n && isDigit(s.charAt(i))) i++;
+        int intDigits = i - ds, frac = 0;
+        if (i < n && s.charAt(i) == '.') {
+            i++;
+            int fs = i;
+            while (i < n && isDigit(s.charAt(i))) i++;
+            frac = i - fs;
+            if (frac == 0) return false;
+        }
+        if (intDigits == 0 && frac == 0) return false;
+        if (i < n && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
+            i++;
+            if (i < n && (s.charAt(i) == '+' || s.charAt(i) == '-')) i++;
+            int es = i;
+            while (i < n && isDigit(s.charAt(i))) i++;
+            if (i == es) return false;
+        }
+        return i == n;
+    }
+
+    private static boolean isDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static void writeKey(StringBuilder sb, String k) {
+        boolean q = k.isEmpty();
+        if (!q) {
+            for (int i = 0; i < k.length(); i++) {
+                char ch = k.charAt(i);
+                if (ch < 0x20 || ",[]{}()\"\\;=:@?+^".indexOf(ch) >= 0) { q = true; break; }
+            }
+        }
+        if (q) quote(sb, k); else sb.append(k);
+    }
+
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+
+    private static void quote(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append("\\u00").append(HEX[(c >> 4) & 15]).append(HEX[c & 15]);
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    // ------------------------------------------------------------------ decode
+
+    private static final class Cursor {
+        final String s;
+        final int maxDepth;
+        final int maxCollection;
+        int p;
+        int depth;
+
+        Cursor(String s, int maxDepth, int maxCollection) {
+            this.s = s;
+            this.maxDepth = maxDepth;
+            this.maxCollection = maxCollection;
+        }
+
+        boolean eof() { return p >= s.length(); }
+
+        char peek() { return s.charAt(p); }
+
+        void expect(char c) {
+            if (eof() || s.charAt(p) != c) throw err("expected '" + c + "'");
+            p++;
+        }
+
+        IllegalArgumentException err(String msg) {
+            return new IllegalArgumentException("Invalid JDogo document at offset " + p + ": " + msg);
+        }
+
+        void enter() {
+            if (++depth > maxDepth) throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + maxDepth);
+        }
+
+        void leave() { depth--; }
+    }
+
+    public static Object decode(String text, int maxDepth, int maxCollection) {
+        int end = text.length();
+        while (end > 0 && (text.charAt(end - 1) == '\n' || text.charAt(end - 1) == '\r')) end--;
+        String s = end == text.length() ? text : text.substring(0, end);
+        if (s.isEmpty()) return null;
+        Cursor c = new Cursor(s, maxDepth, maxCollection);
+        if (s.charAt(0) != '@') {
+            Object v = parseValue(c, false);
+            if (v == ABSENT) throw c.err("empty value");
+            if (!c.eof()) throw c.err("unexpected trailing data");
+            return v;
+        }
+        c.p = 1;
+        if (s.startsWith("[]", 1)) {
+            c.p = 3;
+            List<Object> rows = new ArrayList<>();
+            while (!c.eof()) {
+                c.expect('\n');
+                if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                List<Object> row = new ArrayList<>();
+                while (true) {
+                    Object v = parseValue(c, false);
+                    if (v == ABSENT) throw c.err("empty matrix cell");
+                    row.add(v);
+                    if (!c.eof() && c.peek() == ',') { c.p++; continue; }
+                    break;
+                }
+                rows.add(row);
+            }
+            return rows;
+        }
+        int mode = 0; // 0 list, 1 object, 2 keyed
+        if (s.startsWith("=", 1)) { mode = 1; c.p = 2; }
+        else if (s.startsWith("{}", 1)) { mode = 2; c.p = 3; }
+        List<Field> fields = parseSpecs(c);
+        if (mode == 0) {
+            List<Object> rows = new ArrayList<>();
+            while (!c.eof()) {
+                c.expect('\n');
+                if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                Map<String, Object> row = new LinkedHashMap<>();
+                parseFields(c, fields, row, new boolean[1], false);
+                rows.add(row);
+            }
+            return rows;
+        }
+        if (mode == 1) {
+            c.expect('\n');
+            Map<String, Object> row = new LinkedHashMap<>();
+            parseFields(c, fields, row, new boolean[1], false);
+            if (!c.eof()) throw c.err("unexpected trailing data");
+            return row;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        while (!c.eof()) {
+            c.expect('\n');
+            if (out.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+            String key = readRaw(c, false);
+            Map<String, Object> row = new LinkedHashMap<>();
+            boolean[] started = {true};
+            parseFields(c, fields, row, started, false);
+            out.put(key, row);
+        }
+        return out;
+    }
+
+    // ---- header parser
+
+    private static List<Field> parseSpecs(Cursor c) {
+        c.enter();
+        List<Field> fields = new ArrayList<>();
+        while (true) {
+            fields.add(parseSpec(c));
+            if (!c.eof() && c.peek() == ',') { c.p++; continue; }
+            break;
+        }
+        c.leave();
+        return fields;
+    }
+
+    private static Field parseSpec(Cursor c) {
+        String name;
+        if (!c.eof() && c.peek() == '"') {
+            name = readQuoted(c);
+        } else {
+            int st = c.p;
+            while (!c.eof() && "{[?=@+^,}\n".indexOf(c.peek()) < 0) c.p++;
+            name = c.s.substring(st, c.p);
+        }
+        Field f = new Field(name);
+        if (c.eof()) return f;
+        char ch = c.peek();
+        switch (ch) {
+            case '{' -> {
+                c.p++;
+                f.kind = OBJ;
+                f.sub = parseSpecs(c);
+                c.expect('}');
+            }
+            case '?' -> {
+                c.p++;
+                c.expect('{');
+                f.kind = OBJ;
+                f.wrapped = true;
+                f.sub = parseSpecs(c);
+                c.expect('}');
+            }
+            case '[' -> {
+                c.p++;
+                c.expect(']');
+                if (!c.eof() && c.peek() == '?') { c.p++; f.wrapped = true; }
+                c.expect('{');
+                f.kind = ARR;
+                f.sub = parseSpecs(c);
+                c.expect('}');
+            }
+            case '=' -> {
+                c.p++;
+                Object v = parseValue(c, false);
+                if (v == ABSENT) throw c.err("empty constant");
+                f.kind = CONST;
+                f.constVal = v;
+            }
+            case '@' -> {
+                c.p++;
+                f.kind = DICT;
+                f.dict = new ArrayList<>();
+                while (true) {
+                    f.dict.add(readRaw(c, false));
+                    if (!c.eof() && c.peek() == ';') { c.p++; continue; }
+                    break;
+                }
+            }
+            case '^' -> {
+                c.p++;
+                f.kind = PREFIX;
+                if (!c.eof() && c.peek() == '"') {
+                    f.prefix = readQuoted(c);
+                } else {
+                    int st = c.p;
+                    while (!c.eof() && "+,}\n;".indexOf(c.peek()) < 0) c.p++;
+                    f.prefix = c.s.substring(st, c.p);
+                }
+                if (!c.eof() && c.peek() == '+') { c.p++; f.delta = true; }
+            }
+            case '+' -> {
+                c.p++;
+                f.kind = DELTA;
+            }
+            default -> { }
+        }
+        return f;
+    }
+
+    // ---- row parser
+
+    private static void sepIn(Cursor c, boolean[] started) {
+        if (started[0]) c.expect(',');
+        started[0] = true;
+    }
+
+    private static boolean atStop(Cursor c, boolean inWrap) {
+        if (c.eof()) return true;
+        char ch = c.peek();
+        return ch == ',' || ch == ']' || ch == '}' || ch == ';' || ch == '\n' || (inWrap && ch == ')');
+    }
+
+    private static boolean atNullToken(Cursor c, boolean inWrap) {
+        if (c.eof() || c.peek() != '~') return false;
+        c.p++;
+        boolean stop = atStop(c, inWrap);
+        c.p--;
+        return stop;
+    }
+
+    private static void parseFields(Cursor c, List<Field> fields, Map<String, Object> out, boolean[] started, boolean inWrap) {
+        for (Field f : fields) {
+            switch (f.kind) {
+                case CONST -> out.put(f.name, copy(f.constVal));
+                case OBJ -> {
+                    if (!f.wrapped) {
+                        Map<String, Object> sub = new LinkedHashMap<>();
+                        parseFields(c, f.sub, sub, started, inWrap);
+                        out.put(f.name, sub);
+                    } else {
+                        sepIn(c, started);
+                        if (atStop(c, inWrap)) break;
+                        if (atNullToken(c, inWrap)) { c.p++; out.put(f.name, null); break; }
+                        c.expect('(');
+                        c.enter();
+                        Map<String, Object> sub = new LinkedHashMap<>();
+                        parseFields(c, f.sub, sub, new boolean[1], true);
+                        c.leave();
+                        c.expect(')');
+                        out.put(f.name, sub);
+                    }
+                }
+                case ARR -> {
+                    sepIn(c, started);
+                    if (atStop(c, inWrap)) break;
+                    if (atNullToken(c, inWrap)) { c.p++; out.put(f.name, null); break; }
+                    c.expect('[');
+                    c.enter();
+                    List<Object> list = new ArrayList<>();
+                    if (!c.eof() && c.peek() == ']') {
+                        c.p++;
+                    } else {
+                        while (true) {
+                            if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                            if (f.wrapped) {
+                                if (atNullToken(c, true)) { c.p++; list.add(null); }
+                                else {
+                                    c.expect('(');
+                                    Map<String, Object> el = new LinkedHashMap<>();
+                                    parseFields(c, f.sub, el, new boolean[1], true);
+                                    c.expect(')');
+                                    list.add(el);
+                                }
+                            } else {
+                                Map<String, Object> el = new LinkedHashMap<>();
+                                parseFields(c, f.sub, el, new boolean[1], inWrap);
+                                list.add(el);
+                            }
+                            if (!c.eof() && c.peek() == ';') { c.p++; continue; }
+                            c.expect(']');
+                            break;
+                        }
+                    }
+                    c.leave();
+                    out.put(f.name, list);
+                }
+                default -> {
+                    sepIn(c, started);
+                    Object v = parseLeaf(c, f, inWrap);
+                    if (v != ABSENT) out.put(f.name, v);
+                }
+            }
+        }
+    }
+
+    private static Object parseLeaf(Cursor c, Field f, boolean inWrap) {
+        switch (f.kind) {
+            case DICT -> {
+                if (atStop(c, inWrap)) return ABSENT;
+                int st = c.p;
+                while (!c.eof() && isDigit(c.peek())) c.p++;
+                if (st == c.p) throw c.err("expected dictionary index");
+                int idx = Integer.parseInt(c.s.substring(st, c.p));
+                if (idx >= f.dict.size()) throw c.err("dictionary index out of range");
+                return f.dict.get(idx);
+            }
+            case DELTA -> {
+                if (atStop(c, inWrap)) return ABSENT;
+                long d = readLong(c);
+                f.prev += d;
+                return numFromLong(f.prev);
+            }
+            case PREFIX -> {
+                if (atStop(c, inWrap)) return ABSENT;
+                if (f.delta) {
+                    long d = readLong(c);
+                    f.prev += d;
+                    return f.prefix + f.prev;
+                }
+                return f.prefix + readRaw(c, inWrap);
+            }
+            default -> {
+                return parseValue(c, inWrap);
+            }
+        }
+    }
+
+    private static long readLong(Cursor c) {
+        int st = c.p;
+        if (!c.eof() && c.peek() == '-') c.p++;
+        while (!c.eof() && isDigit(c.peek())) c.p++;
+        try {
+            return Long.parseLong(c.s.substring(st, c.p));
+        } catch (NumberFormatException e) {
+            throw c.err("expected integer");
+        }
+    }
+
+    private static Object numFromLong(long l) {
+        if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) return (int) l;
+        return l;
+    }
+
+    /** A string token that is never classified: quoted or bare up to the next delimiter. */
+    private static String readRaw(Cursor c, boolean inWrap) {
+        if (!c.eof() && c.peek() == '"') return readQuoted(c);
+        int st = c.p;
+        while (!atStop(c, inWrap)) c.p++;
+        return c.s.substring(st, c.p);
+    }
+
+    private static Object parseValue(Cursor c, boolean inWrap) {
+        if (atStop(c, inWrap)) return ABSENT;
+        char ch = c.peek();
+        if (ch == '"') return readQuoted(c);
+        if (ch == '[') {
+            c.p++;
+            c.enter();
+            List<Object> list = new ArrayList<>();
+            if (!c.eof() && c.peek() == ']') {
+                c.p++;
+            } else {
+                while (true) {
+                    if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                    Object v = parseValue(c, inWrap);
+                    if (v == ABSENT) throw c.err("empty array element");
+                    list.add(v);
+                    if (!c.eof() && c.peek() == ',') { c.p++; continue; }
+                    c.expect(']');
+                    break;
+                }
+            }
+            c.leave();
+            return list;
+        }
+        if (ch == '{') {
+            c.p++;
+            c.enter();
+            Map<String, Object> map = new LinkedHashMap<>();
+            if (!c.eof() && c.peek() == '}') {
+                c.p++;
+            } else {
+                while (true) {
+                    String key;
+                    if (!c.eof() && c.peek() == '"') {
+                        key = readQuoted(c);
+                    } else {
+                        int st = c.p;
+                        while (!c.eof() && c.peek() != ':') c.p++;
+                        key = c.s.substring(st, c.p);
+                    }
+                    c.expect(':');
+                    Object v = parseValue(c, inWrap);
+                    if (v == ABSENT) throw c.err("empty object value");
+                    map.put(key, v);
+                    if (!c.eof() && c.peek() == ',') { c.p++; continue; }
+                    c.expect('}');
+                    break;
+                }
+            }
+            c.leave();
+            return map;
+        }
+        int st = c.p;
+        while (!atStop(c, inWrap)) c.p++;
+        String tok = c.s.substring(st, c.p);
+        switch (tok) {
+            case "~":
+            case "null": return null;
+            case "true": return Boolean.TRUE;
+            case "false": return Boolean.FALSE;
+            default: break;
+        }
+        if (looksNumeric(tok)) return parseNumber(tok);
+        return tok;
+    }
+
+    private static Object parseNumber(String tok) {
+        boolean integer = true;
+        for (int i = 0; i < tok.length(); i++) {
+            char ch = tok.charAt(i);
+            if (ch == '.' || ch == 'e' || ch == 'E') { integer = false; break; }
+        }
+        if (integer) {
+            if (tok.length() <= 18) return numFromLong(Long.parseLong(tok));
+            BigInteger bi = new BigInteger(tok);
+            if (bi.bitLength() <= 63) return numFromLong(bi.longValue());
+            return bi;
+        }
+        BigDecimal bd = new BigDecimal(tok);
+        double d = bd.doubleValue();
+        if (!Double.isInfinite(d) && !Double.isNaN(d) && new BigDecimal(Double.toString(d)).compareTo(bd) == 0) return d;
+        return bd;
+    }
+
+    private static String readQuoted(Cursor c) {
+        c.expect('"');
+        StringBuilder sb = new StringBuilder();
+        while (true) {
+            if (c.eof()) throw c.err("unterminated string");
+            char ch = c.s.charAt(c.p++);
+            if (ch == '"') break;
+            if (ch != '\\') { sb.append(ch); continue; }
+            if (c.eof()) throw c.err("bad escape");
+            char e = c.s.charAt(c.p++);
+            switch (e) {
+                case 'n' -> sb.append('\n');
+                case 'r' -> sb.append('\r');
+                case 't' -> sb.append('\t');
+                case 'b' -> sb.append('\b');
+                case 'f' -> sb.append('\f');
+                case '"' -> sb.append('"');
+                case '\\' -> sb.append('\\');
+                case '/' -> sb.append('/');
+                case 'u' -> {
+                    if (c.p + 4 > c.s.length()) throw c.err("bad unicode escape");
+                    try {
+                        sb.append((char) Integer.parseInt(c.s.substring(c.p, c.p + 4), 16));
+                    } catch (NumberFormatException ex) {
+                        throw c.err("bad unicode escape");
+                    }
+                    c.p += 4;
+                }
+                default -> throw c.err("bad escape \\" + e);
+            }
+        }
+        return sb.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object copy(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : m.entrySet()) out.put((String) e.getKey(), copy(e.getValue()));
+            return out;
+        }
+        if (v instanceof List<?> l) {
+            List<Object> out = new ArrayList<>(l.size());
+            for (Object o : l) out.add(copy(o));
+            return out;
+        }
+        return v;
+    }
+}

@@ -5,6 +5,7 @@ import com.jdogo.api.JDogoConfig;
 import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.codec.BuiltInCodecs;
 import com.jdogo.core.codec.ReferenceTracker;
+import com.jdogo.core.doc.DocCodec;
 import com.jdogo.core.format.FormatCodec;
 import com.jdogo.core.format.FormatCodecRegistry;
 import com.jdogo.core.lexer.StringEscapeUtils;
@@ -39,6 +40,13 @@ public class TypedFormatCodec implements FormatCodec {
     public void encode(Object value, Writer writer, JDogoConfig config) throws Exception {
         if (value == null) {
             writer.write("!JDOGO/2 @mode TYPED\nnull");
+            return;
+        }
+
+        // Generic trees: the document codec already preserves exact types, wrap it in the typed envelope.
+        if (DocCodec.supports(value)) {
+            writer.write("!JDOGO/2 @doc\n");
+            writer.write(DocCodec.encode(value));
             return;
         }
 
@@ -260,6 +268,16 @@ public class TypedFormatCodec implements FormatCodec {
     @Override
     @SuppressWarnings("unchecked")
     public <T> T decode(Reader reader, Class<T> type, Type genericType, JDogoConfig config) throws Exception {
+        StringBuilder all = new StringBuilder();
+        char[] buf = new char[8192];
+        int n;
+        while ((n = reader.read(buf)) > 0) all.append(buf, 0, n);
+        String text = all.toString();
+        String docMarker = "!JDOGO/2 @doc\n";
+        if (text.startsWith(docMarker)) {
+            return (T) DocCodec.decode(text.substring(docMarker.length()), config.getMaxDepth(), config.getMaxCollectionSize());
+        }
+        reader = new java.io.StringReader(text);
         BufferedReader br = (reader instanceof BufferedReader b) ? b : new BufferedReader(reader);
         String headerLine = br.readLine();
         if (headerLine == null || headerLine.isBlank()) return null;
