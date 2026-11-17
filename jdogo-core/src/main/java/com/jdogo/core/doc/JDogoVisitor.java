@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * Event-driven Visitor interface for zero-allocation streaming processing of JDogo documents.
  * Allows consumers to process massive datasets in O(1) memory without materializing
- * an in-memory List<Map<String, Object>> object graph.
+ * an in-memory {@code List<Map<String, Object>>} object graph.
  */
 public interface JDogoVisitor {
 

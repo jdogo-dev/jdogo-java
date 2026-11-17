@@ -165,6 +165,10 @@ public final class DocCodec {
     // ------------------------------------------------------------------ encode
 
     public static String encode(Object v) {
+        if (v instanceof List<?> list && list.size() >= 8 && !list.isEmpty() && list.get(0) instanceof Map<?, ?> firstMap) {
+            String fast = tryEncodeWithMemoizedSchema(list, firstMap);
+            if (fast != null) return fast;
+        }
         Opts first = new Opts(true, true);
         String best = encodeWith(v, first);
         if (best != null && first.sawNested) {
@@ -177,6 +181,22 @@ public final class DocCodec {
             if (best == null || inline.length() <= best.length()) best = inline;
         }
         return best;
+    }
+
+    public static void encode(Object value, java.io.OutputStream out) throws java.io.IOException {
+        ByteDocCodec.encode(value, out);
+    }
+
+    public static byte[] encodeToBytes(Object value) {
+        return ByteDocCodec.encodeToBytes(value);
+    }
+
+    public static Object decode(java.io.InputStream in) throws java.io.IOException {
+        return ByteDocCodec.decode(in);
+    }
+
+    public static Object decode(byte[] bytes) {
+        return ByteDocCodec.decode(bytes);
     }
 
     /**
@@ -327,20 +347,6 @@ public final class DocCodec {
                     Field f = fArray[i];
                     if (f.kind == CONST) continue;
                     Object v = vals[i];
-                    if (started) sb.append(',');
-                    started = true;
-                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
-                        sb.append('^');
-                    } else {
-                        writeLeaf(sb, f, v, false);
-                        if (f.kind == ANY) f.prevVal = v;
-                    }
-                }
-            } else if (m instanceof LinkedHashMap<?, ?>) {
-                int i = 0;
-                for (Object v : m.values()) {
-                    Field f = fArray[i++];
-                    if (f.kind == CONST) continue;
                     if (started) sb.append(',');
                     started = true;
                     if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
@@ -566,6 +572,101 @@ public final class DocCodec {
             }
             return sb.toString();
         }
+
+        public boolean isFlat() {
+            return isFlat;
+        }
+
+        public boolean hasConst() {
+            for (Field f : fields) {
+                if (f.kind == CONST) return true;
+            }
+            return false;
+        }
+    }
+
+    public static final class ShapeKey {
+        private final String[] keys;
+        private final Class<?>[] types;
+        private final int hash;
+
+        public ShapeKey(String[] keys, Class<?>[] types) {
+            this.keys = keys;
+            this.types = types;
+            int h = Arrays.hashCode(keys);
+            h = 31 * h + Arrays.hashCode(types);
+            this.hash = h;
+        }
+
+        public static ShapeKey of(Map<?, ?> map) {
+            int n = map.size();
+            String[] keys = new String[n];
+            Class<?>[] types = new Class<?>[n];
+            int i = 0;
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                if (!(e.getKey() instanceof String s)) return null;
+                keys[i] = s;
+                types[i] = e.getValue() == null ? Object.class : e.getValue().getClass();
+                i++;
+            }
+            return new ShapeKey(keys, types);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof ShapeKey other)) return false;
+            return this.hash == other.hash && Arrays.equals(keys, other.keys) && Arrays.equals(types, other.types);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
+
+    private static final Map<Object, CompiledSchema> SCHEMA_CACHE = new java.util.concurrent.ConcurrentHashMap<>(128);
+
+    @SuppressWarnings("unchecked")
+    private static String tryEncodeWithMemoizedSchema(List<?> list, Map<?, ?> firstMap) {
+        Object cacheKey;
+        if (firstMap instanceof SchemaRowMap srm) {
+            cacheKey = srm.schema;
+        } else {
+            cacheKey = ShapeKey.of(firstMap);
+        }
+        if (cacheKey == null) return null;
+
+        for (Object row : list) {
+            if (!(row instanceof Map<?, ?> m) || m.size() != firstMap.size()) return null;
+        }
+
+        CompiledSchema cached = SCHEMA_CACHE.get(cacheKey);
+        if (cached != null) {
+            boolean matches = true;
+            for (Field f : cached.fields) {
+                if (!firstMap.containsKey(f.name)) { matches = false; break; }
+                if (f.kind == DELTA) {
+                    for (Object row : list) {
+                        Object val = ((Map<?, ?>) row).get(f.name);
+                        if (val != null && !(val instanceof Number)) { matches = false; break; }
+                    }
+                }
+                if (!matches) break;
+            }
+            if (matches) {
+                return cached.encode(list);
+            }
+        }
+
+        CompiledSchema cs = compile(list);
+        if (cs != null && cs.isFlat() && !cs.hasConst()) {
+            if (SCHEMA_CACHE.size() < 256) {
+                SCHEMA_CACHE.put(cacheKey, cs);
+            }
+            return cs.encode(list);
+        }
+        return null;
     }
 
     public static CompiledSchema compile(Object dataset) {
@@ -578,7 +679,7 @@ public final class DocCodec {
             for (Object o : coll) if (o instanceof Map<?, ?> m) maps.add(m);
         }
         KeyShape shape = unionKeyShape(maps);
-        if (shape == null || shape.keys.isEmpty()) return null;
+        if (shape == null || shape.keys.isEmpty() || !shape.uniform) return null;
         List<Field> fields = buildFields(maps, new Opts(true, true), shape);
         if (fields == null || cellCount(fields) == 0) return null;
         return new CompiledSchema("@", fields);

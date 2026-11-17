@@ -22,6 +22,10 @@
         </dependency>
         <dependency>
             <groupId>com.jdogo</groupId>
+            <artifactId>jdogo-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.jdogo</groupId>
             <artifactId>jdogo-optimizer</artifactId>
         </dependency>
         <dependency>
