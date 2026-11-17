@@ -280,4 +280,18 @@ public class JDogoMcpServer {
         err.put("message", message);
         return res;
     }
+
+    /**
+     * Entry point to run JDogo MCP Server over standard input/output (stdio).
+     */
+    public static void main(String[] args) {
+        JDogoMcpServer server = new JDogoMcpServer();
+        try {
+            server.startStdioServer(System.in, System.out);
+        } catch (IOException e) {
+            System.err.println("JDogo MCP Server error: " + e.getMessage());
+            System.exit(1);
+        }
+    }
 }
+
