@@ -35,18 +35,21 @@ public final class DocCodec {
         private final int maxCollection;
         private final boolean rleRepeat;
         private final boolean deltaCompression;
+        private final Map<Class<?>, DocTypeAdapter<?>> adapters;
 
-        public Config(int maxDepth, int maxCollection, boolean rleRepeat, boolean deltaCompression) {
+        public Config(int maxDepth, int maxCollection, boolean rleRepeat, boolean deltaCompression, Map<Class<?>, DocTypeAdapter<?>> adapters) {
             this.maxDepth = maxDepth;
             this.maxCollection = maxCollection;
             this.rleRepeat = rleRepeat;
             this.deltaCompression = deltaCompression;
+            this.adapters = adapters != null ? Map.copyOf(adapters) : Map.of();
         }
 
         public int maxDepth() { return maxDepth; }
         public int maxCollection() { return maxCollection; }
         public boolean rleRepeat() { return rleRepeat; }
         public boolean deltaCompression() { return deltaCompression; }
+        public Map<Class<?>, DocTypeAdapter<?>> adapters() { return adapters; }
     }
 
     public static final class Builder {
@@ -54,14 +57,20 @@ public final class DocCodec {
         private int maxCollection = 1_000_000;
         private boolean rleRepeat = true;
         private boolean deltaCompression = true;
+        private final Map<Class<?>, DocTypeAdapter<?>> adapters = new HashMap<>();
 
         public Builder maxDepth(int maxDepth) { this.maxDepth = maxDepth; return this; }
         public Builder maxCollection(int maxCollection) { this.maxCollection = maxCollection; return this; }
         public Builder rleRepeat(boolean rleRepeat) { this.rleRepeat = rleRepeat; return this; }
         public Builder deltaCompression(boolean deltaCompression) { this.deltaCompression = deltaCompression; return this; }
 
+        public Builder registerAdapter(DocTypeAdapter<?> adapter) {
+            this.adapters.put(adapter.targetType(), adapter);
+            return this;
+        }
+
         public Engine build() {
-            return new Engine(new Config(maxDepth, maxCollection, rleRepeat, deltaCompression));
+            return new Engine(new Config(maxDepth, maxCollection, rleRepeat, deltaCompression, adapters));
         }
     }
 
@@ -995,201 +1004,59 @@ public final class DocCodec {
     }
 
     private static String numToken(Number n) {
-        String s;
-        if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte || n instanceof BigInteger) {
-            return n.toString();
-        } else if (n instanceof BigDecimal bd) {
-            if (bd.scale() > 0) {
-                BigDecimal st = bd.stripTrailingZeros();
-                if (st.scale() <= 0 && st.precision() - st.scale() <= 18) return st.toBigInteger().toString();
-            }
-            s = bd.toString();
-        } else if (n instanceof Float fl) {
-            if (fl.isNaN() || fl.isInfinite()) return null;
-            float f = fl;
-            if (f == Math.rint(f) && Math.abs(f) < 1e7f) return Long.toString((long) f);
-            s = Float.toString(f);
-        } else {
-            double d = n.doubleValue();
-            if (Double.isNaN(d) || Double.isInfinite(d)) return null;
-            if (d == Math.rint(d) && Math.abs(d) < 1e15) return Long.toString((long) d);
-            s = Double.toString(d);
-        }
-        if (s.startsWith("0.")) return s.substring(1);
-        if (s.startsWith("-0.")) return "-" + s.substring(2);
-        return s;
+        return DocEscaper.numToken(n);
     }
 
     private static void writeString(StringBuilder sb, String s, boolean inWrap, boolean top) {
-        if (needsQuoteValue(s, inWrap, top)) quote(sb, s); else sb.append(s);
+        DocEscaper.writeString(sb, s, inWrap, top);
     }
 
     /** Strings that are never interpreted (dictionary entries, prefix and suffix cells, row keys). */
     private static void writeRawString(StringBuilder sb, String s, boolean inWrap, boolean top) {
-        if (needsQuoteRaw(s, inWrap, false)) quote(sb, s); else sb.append(s);
+        DocEscaper.writeRawString(sb, s, inWrap, top);
     }
 
-    private static final boolean[] UNSAFE_PLAIN = new boolean[128];
-    private static final boolean[] UNSAFE_WRAP = new boolean[128];
-    static {
-        for (int i = 0; i < 0x20; i++) {
-            UNSAFE_PLAIN[i] = true;
-            UNSAFE_WRAP[i] = true;
-        }
-        for (char c : new char[]{',', '[', ']', '{', '}', '"', '\\', ';'}) {
-            UNSAFE_PLAIN[c] = true;
-            UNSAFE_WRAP[c] = true;
-        }
-        UNSAFE_WRAP['('] = true;
-        UNSAFE_WRAP[')'] = true;
-    }
+    public static final boolean[] UNSAFE_PLAIN = DocEscaper.UNSAFE_PLAIN;
+    public static final boolean[] UNSAFE_WRAP = DocEscaper.UNSAFE_WRAP;
 
     private static boolean unsafeChar(char ch, boolean inWrap) {
-        if (ch < 128) return inWrap ? UNSAFE_WRAP[ch] : UNSAFE_PLAIN[ch];
-        return false;
+        return DocEscaper.unsafeChar(ch, inWrap);
     }
 
     private static boolean needsQuoteRaw(String s, boolean inWrap, boolean prefix) {
-        int n = s.length();
-        if (n == 0) return true;
-        for (int i = 0; i < n; i++) {
-            char ch = s.charAt(i);
-            if (unsafeChar(ch, inWrap) || (prefix && ch == '+')) return true;
-        }
-        return false;
+        return DocEscaper.needsQuoteRaw(s, inWrap, prefix);
     }
 
     private static boolean needsQuoteValue(String s, boolean inWrap, boolean top) {
-        int n = s.length();
-        if (n == 0) return true;
-        if (top && s.charAt(0) == '@') return true;
-        for (int i = 0; i < n; i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
-        if (n == 1) {
-            char c = s.charAt(0);
-            if (c == '~' || c == '^') return true;
-        } else if (n == 4) {
-            if ("true".equals(s) || "null".equals(s)) return true;
-        } else if (n == 5) {
-            if ("false".equals(s)) return true;
-        }
-        return looksNumeric(s);
+        return DocEscaper.needsQuoteValue(s, inWrap, top);
     }
 
     private static boolean looksNumeric(String s) {
-        int n = s.length();
-        if (n == 0) return false;
-        char c0 = s.charAt(0);
-        if (c0 != '-' && c0 != '.' && (c0 < '0' || c0 > '9')) return false;
-        int i = 0;
-        if (c0 == '-') i++;
-        int ds = i;
-        while (i < n && isDigit(s.charAt(i))) i++;
-        int intDigits = i - ds, frac = 0;
-        if (i < n && s.charAt(i) == '.') {
-            i++;
-            int fs = i;
-            while (i < n && isDigit(s.charAt(i))) i++;
-            frac = i - fs;
-            if (frac == 0) return false;
-        }
-        if (intDigits == 0 && frac == 0) return false;
-        if (i < n && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
-            i++;
-            if (i < n && (s.charAt(i) == '+' || s.charAt(i) == '-')) i++;
-            int es = i;
-            while (i < n && isDigit(s.charAt(i))) i++;
-            if (i == es) return false;
-        }
-        return i == n;
+        return DocEscaper.looksNumeric(s);
     }
 
     private static boolean isDigit(char c) {
-        return c >= '0' && c <= '9';
+        return DocEscaper.isDigit(c);
     }
 
     private static void writeKey(StringBuilder sb, String k) {
-        boolean q = k.isEmpty();
-        if (!q) {
-            for (int i = 0; i < k.length(); i++) {
-                char ch = k.charAt(i);
-                if (ch < 0x20 || ",[]{}()\"\\;=:@?+^".indexOf(ch) >= 0) { q = true; break; }
-            }
-        }
-        if (q) quote(sb, k); else sb.append(k);
+        DocEscaper.writeKey(sb, k);
     }
 
-    private static final char[] HEX = "0123456789abcdef".toCharArray();
+    public static String quote(String s) {
+        return DocEscaper.quote(s);
+    }
 
-    private static void quote(StringBuilder sb, String s) {
-        int n = s.length();
-        boolean hasEscape = false;
-        for (int i = 0; i < n; i++) {
-            char c = s.charAt(i);
-            if (c < 0x20 || c == '"' || c == '\\') {
-                hasEscape = true;
-                break;
-            }
-        }
-        if (!hasEscape) {
-            sb.append('"').append(s).append('"');
-            return;
-        }
-        sb.append('"');
-        for (int i = 0; i < n; i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append("\\u00").append(HEX[(c >> 4) & 15]).append(HEX[c & 15]);
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        sb.append('"');
+    public static void quote(StringBuilder sb, String s) {
+        DocEscaper.quote(sb, s);
     }
 
     // ------------------------------------------------------------------ decode
 
-    private static final class Cursor {
-        final String s;
-        final int maxDepth;
-        final int maxCollection;
-        int p;
-        int depth;
-
+    private static final class Cursor extends DocCursor {
         Cursor(String s, int maxDepth, int maxCollection) {
-            this.s = s;
-            this.maxDepth = maxDepth;
-            this.maxCollection = maxCollection;
+            super(s, maxDepth, maxCollection);
         }
-
-        boolean eof() { return p >= s.length(); }
-
-        char peek() { return s.charAt(p); }
-
-        void expect(char c) {
-            if (eof() || s.charAt(p) != c) throw err("expected '" + c + "'");
-            p++;
-        }
-
-        IllegalArgumentException err(String msg) {
-            return new IllegalArgumentException("Invalid JDogo document at offset " + p + ": " + msg);
-        }
-
-        void enter() {
-            if (++depth > maxDepth) throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + maxDepth);
-        }
-
-        void leave() { depth--; }
     }
 
     public static Object decode(String text) {
@@ -1467,15 +1334,8 @@ public final class DocCodec {
 
     // ---- row parser
 
-    private static final boolean[] STOP_NORMAL = new boolean[128];
-    private static final boolean[] STOP_WRAP = new boolean[128];
-    static {
-        for (char ch : new char[]{',', ']', '}', ';', '\n', '\r'}) {
-            STOP_NORMAL[ch] = true;
-            STOP_WRAP[ch] = true;
-        }
-        STOP_WRAP[')'] = true;
-    }
+    public static final boolean[] STOP_NORMAL = DocEscaper.STOP_NORMAL;
+    public static final boolean[] STOP_WRAP = DocEscaper.STOP_WRAP;
 
     private static void sepIn(Cursor c, boolean[] started) {
         if (started[0]) c.expect(',');
