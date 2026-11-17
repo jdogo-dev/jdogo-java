@@ -19,5 +19,6 @@
         <module>jdogo-spring-ai</module>
         <module>jdogo-mcp</module>
         <module>jdogo-jackson</module>
+        <module>jdogo-kotlin</module>
     </modules>
 </project>

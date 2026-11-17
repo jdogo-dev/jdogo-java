@@ -163,6 +163,11 @@
                 <artifactId>jdogo-legacy</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>com.jdogo</groupId>
+                <artifactId>jdogo-kotlin</artifactId>
+                <version>${project.version}</version>
+            </dependency>
 
             <!-- Logging -->
             <dependency>
