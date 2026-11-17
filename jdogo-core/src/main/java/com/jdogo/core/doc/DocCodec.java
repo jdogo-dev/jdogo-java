@@ -962,15 +962,25 @@ public final class DocCodec {
 
     // ---- row parser
 
+    private static final boolean[] STOP_NORMAL = new boolean[128];
+    private static final boolean[] STOP_WRAP = new boolean[128];
+    static {
+        for (char ch : new char[]{',', ']', '}', ';', '\n', '\r'}) {
+            STOP_NORMAL[ch] = true;
+            STOP_WRAP[ch] = true;
+        }
+        STOP_WRAP[')'] = true;
+    }
+
     private static void sepIn(Cursor c, boolean[] started) {
         if (started[0]) c.expect(',');
         started[0] = true;
     }
 
     private static boolean atStop(Cursor c, boolean inWrap) {
-        if (c.eof()) return true;
-        char ch = c.peek();
-        return ch == ',' || ch == ']' || ch == '}' || ch == ';' || ch == '\n' || (inWrap && ch == ')');
+        if (c.p >= c.s.length()) return true;
+        char ch = c.s.charAt(c.p);
+        return ch < 128 && (inWrap ? STOP_WRAP[ch] : STOP_NORMAL[ch]);
     }
 
     private static boolean atNullToken(Cursor c, boolean inWrap) {
@@ -1079,14 +1089,23 @@ public final class DocCodec {
     }
 
     private static long readLong(Cursor c) {
-        int st = c.p;
-        if (!c.eof() && c.peek() == '-') c.p++;
-        while (!c.eof() && isDigit(c.peek())) c.p++;
-        try {
-            return Long.parseLong(c.s.substring(st, c.p));
-        } catch (NumberFormatException e) {
-            throw c.err("expected integer");
+        int p = c.p;
+        String s = c.s;
+        int len = s.length();
+        boolean neg = false;
+        if (p < len && s.charAt(p) == '-') { neg = true; p++; }
+        int st = p;
+        long val = 0;
+        while (p < len) {
+            char ch = s.charAt(p);
+            if (ch >= '0' && ch <= '9') {
+                val = val * 10 + (ch - '0');
+                p++;
+            } else break;
         }
+        if (p == st) throw c.err("expected integer");
+        c.p = p;
+        return neg ? -val : val;
     }
 
     private static Object numFromLong(long l) {
@@ -1154,16 +1173,57 @@ public final class DocCodec {
             c.leave();
             return map;
         }
+
         int st = c.p;
-        while (!atStop(c, inWrap)) c.p++;
-        String tok = c.s.substring(st, c.p);
-        switch (tok) {
-            case "~":
-            case "null": return null;
-            case "true": return Boolean.TRUE;
-            case "false": return Boolean.FALSE;
-            default: break;
+        boolean[] stop = inWrap ? STOP_WRAP : STOP_NORMAL;
+        String s = c.s;
+        int len = s.length();
+        int p = st;
+        boolean isNeg = false;
+        if (p < len && s.charAt(p) == '-') {
+            isNeg = true;
+            p++;
         }
+        int digitStart = p;
+        boolean allDigits = true;
+        long intVal = 0;
+        while (p < len) {
+            char c0 = s.charAt(p);
+            if (c0 < 128 && stop[c0]) break;
+            if (allDigits) {
+                if (c0 >= '0' && c0 <= '9') {
+                    if (p - digitStart < 18) {
+                        intVal = intVal * 10 + (c0 - '0');
+                    } else {
+                        allDigits = false;
+                    }
+                } else {
+                    allDigits = false;
+                }
+            }
+            p++;
+        }
+        c.p = p;
+        int tokLen = p - st;
+        if (tokLen == 0) return ABSENT;
+
+        if (allDigits && p > digitStart) {
+            long finalVal = isNeg ? -intVal : intVal;
+            if (finalVal >= Integer.MIN_VALUE && finalVal <= Integer.MAX_VALUE) {
+                return (int) finalVal;
+            }
+            return finalVal;
+        }
+
+        if (tokLen == 1 && s.charAt(st) == '~') return null;
+        if (tokLen == 4) {
+            if (s.charAt(st) == 't' && s.charAt(st + 1) == 'r' && s.charAt(st + 2) == 'u' && s.charAt(st + 3) == 'e') return Boolean.TRUE;
+            if (s.charAt(st) == 'n' && s.charAt(st + 1) == 'u' && s.charAt(st + 2) == 'l' && s.charAt(st + 3) == 'l') return null;
+        } else if (tokLen == 5) {
+            if (s.charAt(st) == 'f' && s.charAt(st + 1) == 'a' && s.charAt(st + 2) == 'l' && s.charAt(st + 3) == 's' && s.charAt(st + 4) == 'e') return Boolean.FALSE;
+        }
+
+        String tok = s.substring(st, p);
         if (looksNumeric(tok)) return parseNumber(tok);
         return tok;
     }
