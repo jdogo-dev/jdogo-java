@@ -10,6 +10,8 @@ public class DocCursor {
     public int p;
     public int depth;
 
+    private static final ThreadLocal<String[]> STRING_CACHE = ThreadLocal.withInitial(() -> new String[256]);
+
     public DocCursor(String s, int maxDepth, int maxCollection) {
         this.s = s;
         this.maxDepth = maxDepth;
@@ -37,6 +39,30 @@ public class DocCursor {
 
     public void leave() {
         depth--;
+    }
+
+    /**
+     * Flyweight string interning for short strings (<= 32 chars) avoiding redundant heap allocations.
+     */
+    public static String internSub(String s, int st, int end) {
+        int len = end - st;
+        if (len == 0) return "";
+        if (len > 32) return s.substring(st, end);
+        int h = 0;
+        for (int i = st; i < end; i++) h = 31 * h + s.charAt(i);
+        int idx = h & 255;
+        String[] cache = STRING_CACHE.get();
+        String cached = cache[idx];
+        if (cached != null && cached.length() == len) {
+            boolean eq = true;
+            for (int i = 0; i < len; i++) {
+                if (cached.charAt(i) != s.charAt(st + i)) { eq = false; break; }
+            }
+            if (eq) return cached;
+        }
+        String str = s.substring(st, end);
+        cache[idx] = str;
+        return str;
     }
 
     public IllegalArgumentException err(String msg) {

@@ -403,13 +403,25 @@ public final class DocCodec {
                 u.add(s);
             }
             boolean matches = true;
-            for (int i = 1; i < maps.size(); i++) {
-                Map<?, ?> m = maps.get(i);
-                int idx = 0;
-                for (Object ko : m.keySet()) {
-                    if (idx >= u.size() || !u.get(idx++).equals(ko)) { matches = false; break; }
+            if (first instanceof SchemaRowMap srm0) {
+                SchemaRowMap.RowSchema s0 = srm0.schema;
+                for (int i = 1; i < maps.size(); i++) {
+                    Map<?, ?> m = maps.get(i);
+                    if (!(m instanceof SchemaRowMap srm) || srm.schema != s0) {
+                        matches = false;
+                        break;
+                    }
                 }
-                if (!matches) break;
+            } else {
+                for (int i = 1; i < maps.size(); i++) {
+                    Map<?, ?> m = maps.get(i);
+                    if (m.size() != expectedSize) { matches = false; break; }
+                    int idx = 0;
+                    for (Object ko : m.keySet()) {
+                        if (idx >= u.size() || !u.get(idx++).equals(ko)) { matches = false; break; }
+                    }
+                    if (!matches) break;
+                }
             }
             if (matches) return new KeyShape(u, true);
         }
@@ -453,11 +465,12 @@ public final class DocCodec {
         if (keys == null || keys.isEmpty()) return null;
         int nKeys = keys.size();
         int nMaps = maps.size();
+        int sampleRows = (shape.uniform && nMaps > 64) ? 64 : nMaps;
         List<List<Object>> cols = new ArrayList<>(nKeys);
-        for (int k = 0; k < nKeys; k++) cols.add(new ArrayList<>(nMaps));
+        for (int k = 0; k < nKeys; k++) cols.add(new ArrayList<>(sampleRows));
 
         if (shape.uniform) {
-            for (int r = 0; r < nMaps; r++) {
+            for (int r = 0; r < sampleRows; r++) {
                 Map<?, ?> m = maps.get(r);
                 if (m instanceof SchemaRowMap srm) {
                     Object[] rowVals = srm.values;
@@ -490,6 +503,19 @@ public final class DocCodec {
         for (int k = 0; k < nKeys; k++) {
             Field f = buildField(keys.get(k), cols.get(k), o);
             if (f == null) f = new Field(keys.get(k));
+            if (f.kind == CONST && sampleRows < nMaps) {
+                Object cVal = f.constVal;
+                String kName = keys.get(k);
+                for (int r = sampleRows; r < nMaps; r++) {
+                    Map<?, ?> m = maps.get(r);
+                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    if (!Objects.equals(cVal, v)) {
+                        f.kind = ANY;
+                        f.constVal = null;
+                        break;
+                    }
+                }
+            }
             out.add(f);
         }
         return out;
@@ -1126,6 +1152,64 @@ public final class DocCodec {
         return out;
     }
 
+    /**
+     * Event-driven streaming parser using JDogoVisitor for O(1) memory consumption.
+     */
+    public static void parse(String text, JDogoVisitor visitor) {
+        if (visitor == null) throw new IllegalArgumentException("visitor must not be null");
+        visitor.onDocumentStart();
+        if (text == null || text.isEmpty()) {
+            visitor.onScalarOrTree(null);
+            visitor.onDocumentEnd();
+            return;
+        }
+        int end = text.length();
+        while (end > 0 && (text.charAt(end - 1) == '\n' || text.charAt(end - 1) == '\r')) end--;
+        String s = end == text.length() ? text : text.substring(0, end);
+        if (s.isEmpty()) {
+            visitor.onScalarOrTree(null);
+            visitor.onDocumentEnd();
+            return;
+        }
+        Cursor c = new Cursor(s, 1000, 1_000_000);
+        if (s.charAt(0) != '@') {
+            Object v = parseValue(c, false);
+            visitor.onScalarOrTree(v == ABSENT ? null : v);
+            visitor.onDocumentEnd();
+            return;
+        }
+        c.p = 1;
+        if (s.startsWith("[]", 1)) {
+            Object matrix = decode(text);
+            visitor.onScalarOrTree(matrix);
+            visitor.onDocumentEnd();
+            return;
+        }
+        int mode = 0; // 0 list, 1 object, 2 keyed
+        if (s.startsWith("=", 1)) { mode = 1; c.p = 2; }
+        else if (s.startsWith("{}", 1)) { mode = 2; c.p = 3; }
+        List<Field> fields = parseSpecs(c);
+        resetState(fields);
+        List<String> names = new ArrayList<>(fields.size());
+        for (Field f : fields) names.add(f.name);
+        visitor.onHeader(names);
+
+        SchemaRowMap.RowSchema schema = schemaFor(fields);
+        long rowIdx = 0;
+        while (!c.eof()) {
+            c.expect('\n');
+            visitor.onRowStart(rowIdx);
+            Map<String, Object> row = parseFieldsToMap(c, fields, schema, new boolean[1], false);
+            int colIdx = 0;
+            for (String name : names) {
+                visitor.onCell(colIdx++, row.get(name));
+            }
+            visitor.onRowEnd(rowIdx++);
+            if (mode == 1) break;
+        }
+        visitor.onDocumentEnd();
+    }
+
     public static List<Field> parseHeaderSpecs(String headerLine) {
         String s = headerLine.trim();
         if (!s.startsWith("@")) throw new IllegalArgumentException("Header must start with '@': " + headerLine);
@@ -1265,7 +1349,7 @@ public final class DocCodec {
         } else {
             int st = c.p;
             while (!c.eof() && "{[?=@+^,}\n".indexOf(c.peek()) < 0) c.p++;
-            name = c.s.substring(st, c.p);
+            name = DocCursor.internSub(c.s, st, c.p);
         }
         Field f = new Field(name);
         if (c.eof()) return f;
@@ -1534,7 +1618,7 @@ public final class DocCodec {
                     } else {
                         int st = c.p;
                         while (!c.eof() && c.peek() != ':') c.p++;
-                        key = c.s.substring(st, c.p);
+                        key = DocCursor.internSub(c.s, st, c.p);
                     }
                     c.expect(':');
                     Object v = parseValue(c, inWrap);
@@ -1598,7 +1682,7 @@ public final class DocCodec {
             if (s.charAt(st) == 'f' && s.charAt(st + 1) == 'a' && s.charAt(st + 2) == 'l' && s.charAt(st + 3) == 's' && s.charAt(st + 4) == 'e') return Boolean.FALSE;
         }
 
-        String tok = s.substring(st, p);
+        String tok = DocCursor.internSub(s, st, p);
         if (looksNumeric(tok)) return parseNumber(tok);
         return tok;
     }
