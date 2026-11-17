@@ -58,6 +58,8 @@ public class JDogoCli {
                     return executeValidate(args, out, err);
                 case "benchmark":
                     return executeBenchmark(args, out, err);
+                case "mcp":
+                    return executeMcp(args, out, err);
                 default:
                     err.println("Unknown command: " + command);
                     printHelp(err);
@@ -310,6 +312,18 @@ public class JDogoCli {
         }
     }
 
+    private static int executeMcp(String[] args, PrintStream out, PrintStream err) throws Exception {
+        if (args.length > 1 && (args[1].equals("-h") || args[1].equals("--help") || args[1].equals("help"))) {
+            out.println("JDogo MCP Server - Model Context Protocol stdio server for AI agents");
+            out.println("Usage: jdogo mcp [start]");
+            out.println("Exposes JDogo state serialization, diffing, atomic patching, and compression to Claude Desktop & Cursor.");
+            return 0;
+        }
+        com.jdogo.mcp.server.JDogoMcpServer server = new com.jdogo.mcp.server.JDogoMcpServer();
+        server.startStdioServer(System.in, System.out);
+        return 0;
+    }
+
     private static void printHelp(PrintStream out) {
         out.println("JDogo CLI - LLM-Optimized Serialization & Context Exchange Tool");
         out.println("Usage: jdogo <command> [options] [arguments]");
@@ -322,6 +336,7 @@ public class JDogoCli {
         out.println("  schema <file|->                 Infer JDogo schema types from JSON document or array");
         out.println("  validate <file|->               Validate structure and column alignment of JDogo document");
         out.println("  benchmark <file|->              Benchmark encode/decode throughput and footprint");
+        out.println("  mcp [start]                     Start Model Context Protocol (MCP) stdio server for Claude/Cursor");
         out.println("  help, -h, --help                Show this help message");
     }
 }

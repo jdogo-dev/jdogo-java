@@ -175,4 +175,13 @@ class JDogoCliTest {
         assertThat(output).contains("Encode Throughput");
         assertThat(output).contains("Decode Throughput");
     }
+
+    @Test
+    void testMcpHelp() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int exit = JDogoCli.run(new String[]{"mcp", "--help"}, new PrintStream(out), new PrintStream(err));
+        assertThat(exit).isEqualTo(0);
+        assertThat(out.toString()).contains("JDogo MCP Server");
+    }
 }
