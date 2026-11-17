@@ -42,7 +42,7 @@ public class DocCursor {
     }
 
     /**
-     * Flyweight string interning for short strings (<= 32 chars) avoiding redundant heap allocations.
+     * Flyweight string interning for short strings (&le; 32 chars) avoiding redundant heap allocations.
      */
     public static String internSub(String s, int st, int end) {
         int len = end - st;
