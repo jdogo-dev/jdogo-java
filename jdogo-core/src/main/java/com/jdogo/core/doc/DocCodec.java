@@ -151,8 +151,13 @@ public final class DocCodec {
                 if (!(e instanceof Collection<?>)) allLists = false;
             }
             if (allMaps) {
-                List<Map<?, ?>> maps = new ArrayList<>();
-                for (Object e : coll) maps.add((Map<?, ?>) e);
+                List<Map<?, ?>> maps;
+                if (coll instanceof List<?> l) {
+                    maps = (List<Map<?, ?>>) (List<?>) l;
+                } else {
+                    maps = new ArrayList<>(coll.size());
+                    for (Object e : coll) maps.add((Map<?, ?>) e);
+                }
                 List<Field> fields = buildFields(maps, o);
                 if (fields == null || cellCount(fields) == 0) return null;
                 return table("@", fields, maps, null);
@@ -198,17 +203,18 @@ public final class DocCodec {
     }
 
     private static String table(String lead, List<Field> fields, List<Map<?, ?>> rows, List<Object> keys) {
-        StringBuilder sb = new StringBuilder(lead);
+        int estCapacity = Math.max(128, rows.size() * Math.max(32, fields.size() * 12));
+        StringBuilder sb = new StringBuilder(estCapacity);
+        sb.append(lead);
         writeSpecs(sb, fields);
         resetState(fields);
         for (int r = 0; r < rows.size(); r++) {
-            int mark = sb.length();
             sb.append('\n');
             int lineStart = sb.length();
-            boolean[] started = new boolean[1];
+            boolean started = false;
             if (keys != null) {
                 writeRawString(sb, (String) keys.get(r), false, false);
-                started[0] = true;
+                started = true;
             }
             writeFields(sb, fields, rows.get(r), started, false);
             if (sb.length() == lineStart) return null; // blank row would be ambiguous
@@ -227,6 +233,31 @@ public final class DocCodec {
     // ---- shape inference
 
     private static List<String> unionKeys(List<Map<?, ?>> maps) {
+        if (maps.isEmpty()) return Collections.emptyList();
+        Map<?, ?> first = maps.get(0);
+        int expectedSize = first.size();
+        boolean uniform = true;
+        for (int i = 1; i < maps.size(); i++) {
+            if (maps.get(i).size() != expectedSize) { uniform = false; break; }
+        }
+        if (uniform) {
+            List<String> u = new ArrayList<>(expectedSize);
+            for (Object ko : first.keySet()) {
+                if (!(ko instanceof String s)) return null;
+                u.add(s);
+            }
+            boolean matches = true;
+            for (int i = 1; i < maps.size(); i++) {
+                Map<?, ?> m = maps.get(i);
+                int idx = 0;
+                for (Object ko : m.keySet()) {
+                    if (idx >= u.size() || !u.get(idx++).equals(ko)) { matches = false; break; }
+                }
+                if (!matches) break;
+            }
+            if (matches) return u;
+        }
+
         List<String> u = new ArrayList<>();
         Map<String, Integer> seenSet = new HashMap<>();
         for (Map<?, ?> m : maps) {
@@ -255,9 +286,14 @@ public final class DocCodec {
         List<String> keys = unionKeys(maps);
         if (keys == null) return null;
         List<Field> out = new ArrayList<>(keys.size());
+        int nMaps = maps.size();
         for (String key : keys) {
-            List<Object> vals = new ArrayList<>(maps.size());
-            for (Map<?, ?> m : maps) vals.add(m.containsKey(key) ? m.get(key) : ABSENT);
+            List<Object> vals = new ArrayList<>(nMaps);
+            for (Map<?, ?> m : maps) {
+                Object val = m.get(key);
+                if (val == null && !m.containsKey(key)) val = ABSENT;
+                vals.add(val);
+            }
             Field f = buildField(key, vals, o);
             if (f == null) f = new Field(key);
             out.add(f);
@@ -267,13 +303,34 @@ public final class DocCodec {
 
     @SuppressWarnings("unchecked")
     private static Field buildField(String name, List<Object> vals, Opts o) {
+        Object firstNonNull = null;
         boolean hasAbsent = false, hasNull = false;
+        boolean complex = false;
+        for (Object v : vals) {
+            if (v == ABSENT) {
+                hasAbsent = true;
+            } else if (v == null) {
+                hasNull = true;
+            } else if (firstNonNull == null) {
+                firstNonNull = v;
+                if (v instanceof Map<?, ?> || v instanceof List<?>) complex = true;
+            }
+        }
+
+        if (!complex && o.nest()) {
+            Field f = new Field(name);
+            if (o.opt() && !hasAbsent && vals.size() >= 2) {
+                optimizeLeaf(f, vals);
+            }
+            return f;
+        }
+
         List<Object> present = new ArrayList<>(vals.size());
         List<Object> nonNull = new ArrayList<>(vals.size());
         for (Object v : vals) {
-            if (v == ABSENT) { hasAbsent = true; continue; }
+            if (v == ABSENT) continue;
             present.add(v);
-            if (v == null) hasNull = true; else nonNull.add(v);
+            if (v != null) nonNull.add(v);
         }
         if (o.nest() && !nonNull.isEmpty()) {
             boolean allMaps = true, allLists = true;
@@ -282,7 +339,7 @@ public final class DocCodec {
                 if (!(v instanceof List<?>)) allLists = false;
             }
             if (allMaps) {
-                List<Map<?, ?>> ms = new ArrayList<>();
+                List<Map<?, ?>> ms = new ArrayList<>(nonNull.size());
                 for (Object v : nonNull) ms.add((Map<?, ?>) v);
                 List<Field> sub = buildFields(ms, o);
                 if (sub != null && !sub.isEmpty()) {
@@ -335,14 +392,14 @@ public final class DocCodec {
         }
         boolean allInt = vals.size() >= 4, allStr = true;
         for (Object v : vals) {
-            if (!(v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte)) allInt = false;
-            if (!(v instanceof String)) allStr = false;
+            if (allInt && !(v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte)) allInt = false;
+            if (allStr && !(v instanceof String)) allStr = false;
+            if (!allInt && !allStr) break;
         }
         if (allInt) {
             long[] d = deltas(vals, 0);
             if (d != null) {
                 int plain = 0, dc = 0;
-                long prev = 0;
                 for (Object v : vals) plain += (digits(((Number) v).longValue()) + 2) / 3;
                 for (long x : d) dc += (digits(x) + 2) / 3;
                 if (dc <= plain * 0.7) {
@@ -354,34 +411,50 @@ public final class DocCodec {
         }
         if (!allStr) return;
         int n = vals.size();
+
+        // Fast-path distinct limit check: collect at most 100 distinct strings
+        Set<String> distinctSet = new HashSet<>();
+        for (Object v : vals) {
+            distinctSet.add((String) v);
+            if (distinctSet.size() > 99) break;
+        }
+
+        // LCP prefix check (break early if lcp length < 2)
+        String lcp = (String) first;
+        if (lcp.length() >= 2) {
+            for (Object v : vals) {
+                String s = (String) v;
+                int k = 0, m = Math.min(lcp.length(), s.length());
+                while (k < m && lcp.charAt(k) == s.charAt(k)) k++;
+                if (k < 2) { lcp = ""; break; }
+                if (k < lcp.length()) lcp = lcp.substring(0, k);
+            }
+        } else {
+            lcp = "";
+        }
+
+        boolean canDict = n >= 4 && distinctSet.size() <= 99 && distinctSet.size() * 2 <= n;
+        boolean canPrefix = n >= 3 && lcp.length() >= 2;
+        if (!canDict && !canPrefix) return;
+
         double plain = 0;
         for (Object v : vals) plain += tokEstStr((String) v);
+
         // dictionary
         double bestCost = plain * 0.8;
         int bestKind = ANY;
-        Map<String, Integer> distinct = new LinkedHashMap<>();
-        for (Object v : vals) distinct.merge((String) v, 1, Integer::sum);
-        if (n >= 4 && distinct.size() <= 99 && distinct.size() * 2 <= n) {
+        Map<String, Integer> distinct = null;
+        if (canDict) {
+            distinct = new LinkedHashMap<>();
+            for (Object v : vals) distinct.merge((String) v, 1, Integer::sum);
             double dc = 0;
             for (String k : distinct.keySet()) dc += tokEstStr(k) + 1;
             for (Object v : vals) dc += 1;
             if (dc < bestCost) { bestCost = dc; bestKind = DICT; }
         }
-        // prefix (optionally with numeric delta on the suffix)
-        String lcp = (String) first;
-        for (Object v : vals) {
-            String s = (String) v;
-            int k = 0, m = Math.min(lcp.length(), s.length());
-            while (k < m && lcp.charAt(k) == s.charAt(k)) k++;
-            lcp = lcp.substring(0, k);
-            if (lcp.isEmpty()) break;
-        }
         boolean prefixDelta = false;
-        if (n >= 3 && lcp.length() >= 2) {
-            // never split inside a surrogate pair
+        if (canPrefix) {
             if (Character.isHighSurrogate(lcp.charAt(lcp.length() - 1))) lcp = lcp.substring(0, lcp.length() - 1);
-        }
-        if (n >= 3 && lcp.length() >= 2) {
             List<Object> suffixes = new ArrayList<>();
             boolean ints = true;
             double pc = tokEst(rawPrefix(lcp)) + 1;
@@ -541,31 +614,28 @@ public final class DocCodec {
 
     // ---- row writer
 
-    private static void sep(StringBuilder sb, boolean[] started) {
-        if (started[0]) sb.append(',');
-        started[0] = true;
-    }
-
-    private static void writeFields(StringBuilder sb, List<Field> fields, Map<?, ?> m, boolean[] started, boolean inWrap) {
+    private static boolean writeFields(StringBuilder sb, List<Field> fields, Map<?, ?> m, boolean started, boolean inWrap) {
         for (Field f : fields) {
             if (f.kind == CONST) continue;
-            boolean present = m.containsKey(f.name);
-            Object v = present ? m.get(f.name) : ABSENT;
+            Object v = m.get(f.name);
+            if (v == null && !m.containsKey(f.name)) v = ABSENT;
             switch (f.kind) {
                 case OBJ -> {
                     if (!f.wrapped) {
-                        writeFields(sb, f.sub, (Map<?, ?>) v, started, inWrap);
+                        started = writeFields(sb, f.sub, (Map<?, ?>) v, started, inWrap);
                     } else {
-                        sep(sb, started);
+                        if (started) sb.append(',');
+                        started = true;
                         if (v == ABSENT) break;
                         if (v == null) { sb.append('~'); break; }
                         sb.append('(');
-                        writeFields(sb, f.sub, (Map<?, ?>) v, new boolean[1], true);
+                        writeFields(sb, f.sub, (Map<?, ?>) v, false, true);
                         sb.append(')');
                     }
                 }
                 case ARR -> {
-                    sep(sb, started);
+                    if (started) sb.append(',');
+                    started = true;
                     if (v == ABSENT) break;
                     if (v == null) { sb.append('~'); break; }
                     sb.append('[');
@@ -575,16 +645,17 @@ public final class DocCodec {
                         if (f.wrapped) {
                             if (e == null) { sb.append('~'); continue; }
                             sb.append('(');
-                            writeFields(sb, f.sub, (Map<?, ?>) e, new boolean[1], true);
+                            writeFields(sb, f.sub, (Map<?, ?>) e, false, true);
                             sb.append(')');
                         } else {
-                            writeFields(sb, f.sub, (Map<?, ?>) e, new boolean[1], inWrap);
+                            writeFields(sb, f.sub, (Map<?, ?>) e, false, inWrap);
                         }
                     }
                     sb.append(']');
                 }
                 default -> {
-                    sep(sb, started);
+                    if (started) sb.append(',');
+                    started = true;
                     if (v == ABSENT) break;
                     if (!inWrap && f.kind == ANY && f.prevVal != null && Objects.equals(f.prevVal, v) && isRepeatShorter(v)) {
                         sb.append('^');
@@ -595,6 +666,7 @@ public final class DocCodec {
                 }
             }
         }
+        return started;
     }
 
     private static boolean isRepeatShorter(Object v) {
@@ -640,6 +712,10 @@ public final class DocCodec {
         if (v == null) { sb.append('~'); return; }
         if (v instanceof String s) { writeString(sb, s, inWrap, top); return; }
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
+        if (v instanceof Integer i) { sb.append(i.intValue()); return; }
+        if (v instanceof Long l) { sb.append(l.longValue()); return; }
+        if (v instanceof Short s) { sb.append(s.shortValue()); return; }
+        if (v instanceof Byte b) { sb.append(b.byteValue()); return; }
         if (v instanceof Number n) {
             String t = numToken(n);
             if (t == null) quote(sb, n.toString()); else sb.append(t);
@@ -720,17 +796,28 @@ public final class DocCodec {
     }
 
     private static boolean needsQuoteValue(String s, boolean inWrap, boolean top) {
-        if (s.isEmpty()) return true;
+        int n = s.length();
+        if (n == 0) return true;
         if (top && s.charAt(0) == '@') return true;
-        for (int i = 0; i < s.length(); i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
-        if (s.equals("~") || s.equals("true") || s.equals("false") || s.equals("null") || s.equals("^")) return true;
+        for (int i = 0; i < n; i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
+        if (n == 1) {
+            char c = s.charAt(0);
+            if (c == '~' || c == '^') return true;
+        } else if (n == 4) {
+            if ("true".equals(s) || "null".equals(s)) return true;
+        } else if (n == 5) {
+            if ("false".equals(s)) return true;
+        }
         return looksNumeric(s);
     }
 
     private static boolean looksNumeric(String s) {
-        int n = s.length(), i = 0;
+        int n = s.length();
         if (n == 0) return false;
-        if (s.charAt(0) == '-') i++;
+        char c0 = s.charAt(0);
+        if (c0 != '-' && c0 != '.' && (c0 < '0' || c0 > '9')) return false;
+        int i = 0;
+        if (c0 == '-') i++;
         int ds = i;
         while (i < n && isDigit(s.charAt(i))) i++;
         int intDigits = i - ds, frac = 0;
