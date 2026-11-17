@@ -224,4 +224,18 @@ class DocCodecTest {
             roundTrip(obj("rows", rows, "meta", obj("n", n)));
         }
     }
+
+    @Test
+    void testCompiledSchema() {
+        List<Map<String, Object>> rows = List.of(
+                obj("id", 1, "name", "Alice", "score", 95.5, "active", true),
+                obj("id", 2, "name", "Bob", "score", 88.0, "active", false)
+        );
+        DocCodec.CompiledSchema schema = DocCodec.compile(rows);
+        assertThat(schema).isNotNull();
+        String wire = schema.encode(rows);
+        assertThat(wire).startsWith("@");
+        Object back = DocCodec.decode(wire);
+        assertThat(same(rows, back)).isTrue();
+    }
 }
