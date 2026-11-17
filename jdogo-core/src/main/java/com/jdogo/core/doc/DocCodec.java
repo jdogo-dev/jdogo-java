@@ -149,6 +149,7 @@ public final class DocCodec {
             for (Object e : coll) {
                 if (!(e instanceof Map<?, ?>)) allMaps = false;
                 if (!(e instanceof Collection<?>)) allLists = false;
+                if (!allMaps && !allLists) break;
             }
             if (allMaps) {
                 List<Map<?, ?>> maps;
@@ -158,9 +159,11 @@ public final class DocCodec {
                     maps = new ArrayList<>(coll.size());
                     for (Object e : coll) maps.add((Map<?, ?>) e);
                 }
-                List<Field> fields = buildFields(maps, o);
+                KeyShape shape = unionKeyShape(maps);
+                if (shape == null || shape.keys.isEmpty()) return null;
+                List<Field> fields = buildFields(maps, o, shape);
                 if (fields == null || cellCount(fields) == 0) return null;
-                return table("@", fields, maps, null);
+                return table("@", fields, maps, null, shape.uniform);
             }
             if (allLists && coll.size() >= 2) return matrix((Collection<Collection<?>>) (Collection<?>) coll);
             return null;
@@ -170,17 +173,22 @@ public final class DocCodec {
             boolean allMaps = map.size() >= 2;
             if (allMaps) for (Object e : map.values()) if (!(e instanceof Map<?, ?>)) { allMaps = false; break; }
             if (allMaps) {
-                List<Map<?, ?>> maps = new ArrayList<>();
+                List<Map<?, ?>> maps = new ArrayList<>(map.size());
                 for (Object e : map.values()) maps.add((Map<?, ?>) e);
-                List<Field> fields = buildFields(maps, o);
-                if (fields != null && cellCount(fields) > 0) {
-                    return table("@{}", fields, maps, new ArrayList<>(map.keySet()));
+                KeyShape shape = unionKeyShape(maps);
+                if (shape != null && !shape.keys.isEmpty()) {
+                    List<Field> fields = buildFields(maps, o, shape);
+                    if (fields != null && cellCount(fields) > 0) {
+                        return table("@{}", fields, maps, new ArrayList<>(map.keySet()), shape.uniform);
+                    }
                 }
             }
             List<Map<?, ?>> one = List.of(map);
-            List<Field> fields = buildFields(one, o);
+            KeyShape shape = unionKeyShape(one);
+            if (shape == null || shape.keys.isEmpty()) return null;
+            List<Field> fields = buildFields(one, o, shape);
             if (fields == null || cellCount(fields) == 0) return null;
-            return table("@=", fields, one, null);
+            return table("@=", fields, one, null, shape.uniform);
         }
         return null;
     }
@@ -203,11 +211,26 @@ public final class DocCodec {
     }
 
     private static String table(String lead, List<Field> fields, List<Map<?, ?>> rows, List<Object> keys) {
+        return table(lead, fields, rows, keys, false);
+    }
+
+    private static String table(String lead, List<Field> fields, List<Map<?, ?>> rows, List<Object> keys, boolean uniform) {
         int estCapacity = Math.max(128, rows.size() * Math.max(32, fields.size() * 12));
         StringBuilder sb = new StringBuilder(estCapacity);
         sb.append(lead);
         writeSpecs(sb, fields);
         resetState(fields);
+
+        boolean isFlat = true;
+        for (Field f : fields) {
+            if (f.kind == OBJ || f.kind == ARR) { isFlat = false; break; }
+        }
+
+        if (isFlat && keys == null && uniform) {
+            writeFlatUniformRows(sb, fields, rows);
+            return sb.toString();
+        }
+
         for (int r = 0; r < rows.size(); r++) {
             sb.append('\n');
             int lineStart = sb.length();
@@ -222,6 +245,64 @@ public final class DocCodec {
         return sb.toString();
     }
 
+    private static void writeFlatUniformRows(StringBuilder sb, List<Field> fields, List<Map<?, ?>> rows) {
+        int nFields = fields.size();
+        Field[] fArray = fields.toArray(new Field[nFields]);
+        int nRows = rows.size();
+
+        for (int r = 0; r < nRows; r++) {
+            sb.append('\n');
+            Map<?, ?> m = rows.get(r);
+            boolean started = false;
+
+            if (m instanceof SchemaRowMap srm) {
+                Object[] vals = srm.values;
+                for (int i = 0; i < nFields; i++) {
+                    Field f = fArray[i];
+                    if (f.kind == CONST) continue;
+                    Object v = vals[i];
+                    if (started) sb.append(',');
+                    started = true;
+                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                        sb.append('^');
+                    } else {
+                        writeLeaf(sb, f, v, false);
+                        if (f.kind == ANY) f.prevVal = v;
+                    }
+                }
+            } else if (m instanceof LinkedHashMap<?, ?>) {
+                int i = 0;
+                for (Object v : m.values()) {
+                    Field f = fArray[i++];
+                    if (f.kind == CONST) continue;
+                    if (started) sb.append(',');
+                    started = true;
+                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                        sb.append('^');
+                    } else {
+                        writeLeaf(sb, f, v, false);
+                        if (f.kind == ANY) f.prevVal = v;
+                    }
+                }
+            } else {
+                for (int i = 0; i < nFields; i++) {
+                    Field f = fArray[i];
+                    if (f.kind == CONST) continue;
+                    Object v = m.get(f.name);
+                    if (v == null && !m.containsKey(f.name)) continue;
+                    if (started) sb.append(',');
+                    started = true;
+                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                        sb.append('^');
+                    } else {
+                        writeLeaf(sb, f, v, false);
+                        if (f.kind == ANY) f.prevVal = v;
+                    }
+                }
+            }
+        }
+    }
+
     private static void resetState(List<Field> fields) {
         for (Field f : fields) {
             f.prev = 0;
@@ -232,8 +313,17 @@ public final class DocCodec {
 
     // ---- shape inference
 
-    private static List<String> unionKeys(List<Map<?, ?>> maps) {
-        if (maps.isEmpty()) return Collections.emptyList();
+    static final class KeyShape {
+        final List<String> keys;
+        final boolean uniform;
+        KeyShape(List<String> keys, boolean uniform) {
+            this.keys = keys;
+            this.uniform = uniform;
+        }
+    }
+
+    private static KeyShape unionKeyShape(List<Map<?, ?>> maps) {
+        if (maps.isEmpty()) return new KeyShape(Collections.emptyList(), true);
         Map<?, ?> first = maps.get(0);
         int expectedSize = first.size();
         boolean uniform = true;
@@ -255,7 +345,7 @@ public final class DocCodec {
                 }
                 if (!matches) break;
             }
-            if (matches) return u;
+            if (matches) return new KeyShape(u, true);
         }
 
         List<String> u = new ArrayList<>();
@@ -279,26 +369,127 @@ public final class DocCodec {
                 }
             }
         }
-        return u;
+        return new KeyShape(u, false);
+    }
+
+    private static List<String> unionKeys(List<Map<?, ?>> maps) {
+        KeyShape shape = unionKeyShape(maps);
+        return shape != null ? shape.keys : null;
     }
 
     private static List<Field> buildFields(List<Map<?, ?>> maps, Opts o) {
-        List<String> keys = unionKeys(maps);
-        if (keys == null) return null;
-        List<Field> out = new ArrayList<>(keys.size());
+        KeyShape shape = unionKeyShape(maps);
+        return shape != null ? buildFields(maps, o, shape) : null;
+    }
+
+    private static List<Field> buildFields(List<Map<?, ?>> maps, Opts o, KeyShape shape) {
+        List<String> keys = shape.keys;
+        if (keys == null || keys.isEmpty()) return null;
+        int nKeys = keys.size();
         int nMaps = maps.size();
-        for (String key : keys) {
-            List<Object> vals = new ArrayList<>(nMaps);
-            for (Map<?, ?> m : maps) {
-                Object val = m.get(key);
-                if (val == null && !m.containsKey(key)) val = ABSENT;
-                vals.add(val);
+        List<List<Object>> cols = new ArrayList<>(nKeys);
+        for (int k = 0; k < nKeys; k++) cols.add(new ArrayList<>(nMaps));
+
+        if (shape.uniform) {
+            for (int r = 0; r < nMaps; r++) {
+                Map<?, ?> m = maps.get(r);
+                if (m instanceof SchemaRowMap srm) {
+                    Object[] rowVals = srm.values;
+                    for (int k = 0; k < nKeys; k++) cols.get(k).add(rowVals[k]);
+                } else if (m instanceof LinkedHashMap<?, ?>) {
+                    int k = 0;
+                    for (Object val : m.values()) cols.get(k++).add(val);
+                } else {
+                    for (int k = 0; k < nKeys; k++) {
+                        String key = keys.get(k);
+                        Object val = m.get(key);
+                        if (val == null && !m.containsKey(key)) val = ABSENT;
+                        cols.get(k).add(val);
+                    }
+                }
             }
-            Field f = buildField(key, vals, o);
-            if (f == null) f = new Field(key);
+        } else {
+            for (int r = 0; r < nMaps; r++) {
+                Map<?, ?> m = maps.get(r);
+                for (int k = 0; k < nKeys; k++) {
+                    String key = keys.get(k);
+                    Object val = m.get(key);
+                    if (val == null && !m.containsKey(key)) val = ABSENT;
+                    cols.get(k).add(val);
+                }
+            }
+        }
+
+        List<Field> out = new ArrayList<>(nKeys);
+        for (int k = 0; k < nKeys; k++) {
+            Field f = buildField(keys.get(k), cols.get(k), o);
+            if (f == null) f = new Field(keys.get(k));
             out.add(f);
         }
         return out;
+    }
+
+    public static final class CompiledSchema {
+        private final String headerPrefix;
+        private final Field[] fields;
+        private final boolean isFlat;
+        private final int nFields;
+
+        public CompiledSchema(String lead, List<Field> fieldsList) {
+            this.nFields = fieldsList.size();
+            this.fields = fieldsList.toArray(new Field[nFields]);
+            StringBuilder hb = new StringBuilder(64);
+            hb.append(lead);
+            writeSpecs(hb, fieldsList);
+            this.headerPrefix = hb.toString();
+            boolean flat = true;
+            for (Field f : fieldsList) {
+                if (f.kind == OBJ || f.kind == ARR) { flat = false; break; }
+            }
+            this.isFlat = flat;
+        }
+
+        public String getHeader() {
+            return headerPrefix;
+        }
+
+        @SuppressWarnings("unchecked")
+        public String encode(Object v) {
+            if (!(v instanceof List<?> list)) return DocCodec.encode(v);
+            List<Map<?, ?>> rows = (List<Map<?, ?>>) v;
+            int nRows = rows.size();
+            int estCapacity = Math.max(128, headerPrefix.length() + nRows * Math.max(24, nFields * 10));
+            StringBuilder sb = new StringBuilder(estCapacity);
+            sb.append(headerPrefix);
+            resetState(Arrays.asList(fields));
+
+            if (isFlat) {
+                writeFlatUniformRows(sb, Arrays.asList(fields), rows);
+                return sb.toString();
+            }
+
+            for (int r = 0; r < nRows; r++) {
+                sb.append('\n');
+                writeFields(sb, Arrays.asList(fields), rows.get(r), false, false);
+            }
+            return sb.toString();
+        }
+    }
+
+    public static CompiledSchema compile(Object dataset) {
+        if (!(dataset instanceof Collection<?> coll) || coll.isEmpty()) return null;
+        List<Map<?, ?>> maps;
+        if (coll instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof Map<?, ?>) {
+            maps = (List<Map<?, ?>>) (List<?>) l;
+        } else {
+            maps = new ArrayList<>(coll.size());
+            for (Object o : coll) if (o instanceof Map<?, ?> m) maps.add(m);
+        }
+        KeyShape shape = unionKeyShape(maps);
+        if (shape == null || shape.keys.isEmpty()) return null;
+        List<Field> fields = buildFields(maps, new Opts(true, true), shape);
+        if (fields == null || cellCount(fields) == 0) return null;
+        return new CompiledSchema("@", fields);
     }
 
     @SuppressWarnings("unchecked")
@@ -781,14 +972,30 @@ public final class DocCodec {
         if (needsQuoteRaw(s, inWrap, false)) quote(sb, s); else sb.append(s);
     }
 
+    private static final boolean[] UNSAFE_PLAIN = new boolean[128];
+    private static final boolean[] UNSAFE_WRAP = new boolean[128];
+    static {
+        for (int i = 0; i < 0x20; i++) {
+            UNSAFE_PLAIN[i] = true;
+            UNSAFE_WRAP[i] = true;
+        }
+        for (char c : new char[]{',', '[', ']', '{', '}', '"', '\\', ';'}) {
+            UNSAFE_PLAIN[c] = true;
+            UNSAFE_WRAP[c] = true;
+        }
+        UNSAFE_WRAP['('] = true;
+        UNSAFE_WRAP[')'] = true;
+    }
+
     private static boolean unsafeChar(char ch, boolean inWrap) {
-        return ch < 0x20 || ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
-                || ch == '"' || ch == '\\' || ch == ';' || (inWrap && (ch == '(' || ch == ')'));
+        if (ch < 128) return inWrap ? UNSAFE_WRAP[ch] : UNSAFE_PLAIN[ch];
+        return false;
     }
 
     private static boolean needsQuoteRaw(String s, boolean inWrap, boolean prefix) {
-        if (s.isEmpty()) return true;
-        for (int i = 0; i < s.length(); i++) {
+        int n = s.length();
+        if (n == 0) return true;
+        for (int i = 0; i < n; i++) {
             char ch = s.charAt(i);
             if (unsafeChar(ch, inWrap) || (prefix && ch == '+')) return true;
         }
@@ -857,8 +1064,21 @@ public final class DocCodec {
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private static void quote(StringBuilder sb, String s) {
+        int n = s.length();
+        boolean hasEscape = false;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == '"' || c == '\\') {
+                hasEscape = true;
+                break;
+            }
+        }
+        if (!hasEscape) {
+            sb.append('"').append(s).append('"');
+            return;
+        }
         sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
+        for (int i = 0; i < n; i++) {
             char c = s.charAt(i);
             switch (c) {
                 case '"' -> sb.append("\\\"");

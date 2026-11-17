@@ -43,11 +43,11 @@ public final class SchemaRowMap extends AbstractMap<String, Object> implements S
         }
     }
 
-    private final RowSchema schema;
-    private final Object[] values;
-    private long presentMask;
-    private final BitSet largeMask;
-    private Map<String, Object> extra; // For dynamically added keys not in schema
+    final RowSchema schema;
+    final Object[] values;
+    long presentMask;
+    final BitSet largeMask;
+    Map<String, Object> extra; // For dynamically added keys not in schema
 
     public SchemaRowMap(RowSchema schema, Object[] values, long presentMask) {
         this.schema = schema;
