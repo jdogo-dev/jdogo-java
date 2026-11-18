@@ -3,6 +3,9 @@ package com.jdogo.core.doc;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.*;
+import com.jdogo.core.reflect.ClassDescriptor;
+import com.jdogo.core.reflect.ClassIntrospector;
+import com.jdogo.core.reflect.PropertyDescriptor;
 
 /**
  * JDogo document codec: a lossless, order-preserving encoding of generic JSON-like trees
@@ -89,6 +92,14 @@ public final class DocCodec {
 
         public Object decode(String text) {
             return DocCodec.decode(text, config.maxDepth(), config.maxCollection());
+        }
+
+        public <T> String encodeRecords(List<T> records) {
+            return DocCodec.encodeRecords(records);
+        }
+
+        public <T> List<T> decodeRecords(String text, Class<T> targetClass) {
+            return DocCodec.decodeRecords(text, targetClass);
         }
     }
 
@@ -201,6 +212,137 @@ public final class DocCodec {
 
     public static Object decode(byte[] bytes) {
         return ByteDocCodec.decode(bytes);
+    }
+
+    /**
+     * Serializes a list of Java 17 Records or POJOs directly to JDogo without intermediate Map allocations.
+     */
+    public static <T> String encodeRecords(List<T> records) {
+        if (records == null || records.isEmpty()) return null;
+        Class<?> clazz = records.get(0).getClass();
+        ClassDescriptor desc = ClassIntrospector.describe(clazz);
+        List<PropertyDescriptor> props = desc.getProperties();
+
+        StringBuilder sb = new StringBuilder(Math.max(128, records.size() * (props.size() * 12)));
+        sb.append('@');
+        for (int i = 0; i < props.size(); i++) {
+            if (i > 0) sb.append(',');
+            writeKey(sb, props.get(i).name());
+        }
+
+        for (T record : records) {
+            sb.append('\n');
+            boolean started = false;
+            for (int i = 0; i < props.size(); i++) {
+                if (started) sb.append(',');
+                started = true;
+                PropertyDescriptor p = props.get(i);
+                Object val;
+                try {
+                    val = p.getter() != null ? p.getter().invoke(record) : null;
+                } catch (Throwable t) {
+                    val = null;
+                }
+                writeInline(sb, val, false, false);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Deserializes a JDogo document directly into a list of typed Java 17 Records or POJOs.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> List<T> decodeRecords(String text, Class<T> recordClass) {
+        if (text == null || text.isEmpty()) return Collections.emptyList();
+        ClassDescriptor desc = ClassIntrospector.describe(recordClass);
+        JDogoColumnarBatch batch = JDogoColumnarReader.read(text);
+        int rows = batch.rowCount();
+        List<T> result = new ArrayList<>(rows);
+
+        List<PropertyDescriptor> props = desc.getProperties();
+        int nProps = props.size();
+        int[] colIndices = new int[nProps];
+        for (int i = 0; i < nProps; i++) {
+            String propName = props.get(i).name();
+            colIndices[i] = batch.hasColumn(propName) ? batch.columnIndex(propName) : -1;
+        }
+
+        if (desc.isRecord()) {
+            Object[] args = new Object[nProps];
+            for (int r = 0; r < rows; r++) {
+                for (int i = 0; i < nProps; i++) {
+                    int col = colIndices[i];
+                    if (col >= 0 && !batch.isNull(col, r)) {
+                        args[i] = coerce(batch.get(col, r), props.get(i).type());
+                    } else {
+                        args[i] = defaultFor(props.get(i).type());
+                    }
+                }
+                try {
+                    result.add((T) desc.newInstance(args));
+                } catch (Exception e) {
+                    throw new RuntimeException("Failed to construct record " + recordClass.getName() + " at row " + r, e);
+                }
+            }
+        } else {
+            for (int r = 0; r < rows; r++) {
+                T obj;
+                try {
+                    obj = (T) desc.newInstance();
+                } catch (Exception e) {
+                    throw new RuntimeException("Failed to instantiate " + recordClass.getName(), e);
+                }
+                for (int i = 0; i < nProps; i++) {
+                    int col = colIndices[i];
+                    if (col >= 0 && !batch.isNull(col, r)) {
+                        PropertyDescriptor p = props.get(i);
+                        if (p.setter() != null) {
+                            try {
+                                p.setter().invoke(obj, coerce(batch.get(col, r), p.type()));
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+                result.add(obj);
+            }
+        }
+        return result;
+    }
+
+    private static Object coerce(Object val, Class<?> target) {
+        if (val == null) return defaultFor(target);
+        if (target.isInstance(val)) return val;
+        if (target == int.class || target == Integer.class) {
+            return val instanceof Number n ? n.intValue() : Integer.parseInt(val.toString());
+        }
+        if (target == long.class || target == Long.class) {
+            return val instanceof Number n ? n.longValue() : Long.parseLong(val.toString());
+        }
+        if (target == double.class || target == Double.class) {
+            return val instanceof Number n ? n.doubleValue() : Double.parseDouble(val.toString());
+        }
+        if (target == float.class || target == Float.class) {
+            return val instanceof Number n ? n.floatValue() : Float.parseFloat(val.toString());
+        }
+        if (target == boolean.class || target == Boolean.class) {
+            return val instanceof Boolean b ? b : Boolean.parseBoolean(val.toString());
+        }
+        if (target == String.class) {
+            return val.toString();
+        }
+        return val;
+    }
+
+    private static Object defaultFor(Class<?> type) {
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == double.class) return 0.0;
+        if (type == float.class) return 0.0f;
+        if (type == boolean.class) return false;
+        if (type == byte.class) return (byte) 0;
+        if (type == short.class) return (short) 0;
+        return null;
     }
 
     /**
