@@ -111,6 +111,10 @@ public final class DocCodec {
             return v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte
                     || v instanceof BigInteger || v instanceof BigDecimal || v instanceof Double || v instanceof Float;
         }
+        if (v instanceof double[] || v instanceof int[] || v instanceof long[] || v instanceof float[]
+                || v instanceof boolean[] || v instanceof byte[] || v instanceof short[] || v instanceof Object[]) {
+            return true;
+        }
         if (v instanceof Collection<?> c) {
             for (Object o : c) if (!supports(o, depth + 1)) return false;
             return true;
@@ -332,8 +336,11 @@ public final class DocCodec {
     }
 
     private static void writeFlatUniformRows(StringBuilder sb, List<Field> fields, List<Map<?, ?>> rows) {
-        int nFields = fields.size();
-        Field[] fArray = fields.toArray(new Field[nFields]);
+        writeFlatUniformRows(sb, fields.toArray(new Field[fields.size()]), rows);
+    }
+
+    private static void writeFlatUniformRows(StringBuilder sb, Field[] fArray, List<Map<?, ?>> rows) {
+        int nFields = fArray.length;
         int nRows = rows.size();
         if (nRows == 0) return;
 
@@ -622,7 +629,7 @@ public final class DocCodec {
             resetState(Arrays.asList(fields));
 
             if (isFlat) {
-                writeFlatUniformRows(sb, Arrays.asList(fields), rows);
+                writeFlatUniformRows(sb, fields, rows);
                 return sb.toString();
             }
 
@@ -1178,6 +1185,62 @@ public final class DocCodec {
             DocEscaper.appendNumToken(sb, n);
             return;
         }
+        if (v instanceof double[] arr) {
+            sb.append('[');
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                double d = arr[i];
+                if (d == Math.rint(d) && Math.abs(d) < 1e15) sb.append((long) d);
+                else DocEscaper.appendNumToken(sb, d);
+            }
+            sb.append(']');
+            return;
+        }
+        if (v instanceof int[] arr) {
+            sb.append('[');
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(arr[i]);
+            }
+            sb.append(']');
+            return;
+        }
+        if (v instanceof long[] arr) {
+            sb.append('[');
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(arr[i]);
+            }
+            sb.append(']');
+            return;
+        }
+        if (v instanceof float[] arr) {
+            sb.append('[');
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                DocEscaper.appendNumToken(sb, arr[i]);
+            }
+            sb.append(']');
+            return;
+        }
+        if (v instanceof boolean[] arr) {
+            sb.append('[');
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(arr[i] ? "true" : "false");
+            }
+            sb.append(']');
+            return;
+        }
+        if (v instanceof Object[] arr) {
+            sb.append('[');
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                writeInline(sb, arr[i], inWrap, false);
+            }
+            sb.append(']');
+            return;
+        }
         if (v instanceof Collection<?> c) {
             sb.append('[');
             int i = 0;
@@ -1300,20 +1363,21 @@ public final class DocCodec {
         List<Field> fields = parseSpecs(c);
         resetState(fields);
         SchemaRowMap.RowSchema schema = schemaFor(fields);
+        Field[] fArray = fields.toArray(new Field[fields.size()]);
         if (mode == 0) {
             List<Object> rows = new ArrayList<>();
             while (!c.eof()) {
                 c.expect('\n');
                 if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
                 c.started = false;
-                rows.add(parseFieldsToMap(c, fields, schema, false));
+                rows.add(parseFieldsToMap(c, fArray, schema, false));
             }
             return rows;
         }
         if (mode == 1) {
             c.expect('\n');
             c.started = false;
-            Map<String, Object> row = parseFieldsToMap(c, fields, schema, false);
+            Map<String, Object> row = parseFieldsToMap(c, fArray, schema, false);
             if (!c.eof()) throw c.err("unexpected trailing data");
             return row;
         }
@@ -1323,7 +1387,7 @@ public final class DocCodec {
             if (out.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
             String key = readRaw(c, false);
             c.started = true;
-            out.put(key, parseFieldsToMap(c, fields, schema, false));
+            out.put(key, parseFieldsToMap(c, fArray, schema, false));
         }
         return out;
     }
@@ -1371,12 +1435,13 @@ public final class DocCodec {
         visitor.onHeader(names);
 
         SchemaRowMap.RowSchema schema = schemaFor(fields);
+        Field[] fArray = fields.toArray(new Field[fields.size()]);
         long rowIdx = 0;
         while (!c.eof()) {
             c.expect('\n');
             visitor.onRowStart(rowIdx);
             c.started = false;
-            Map<String, Object> row = parseFieldsToMap(c, fields, schema, false);
+            Map<String, Object> row = parseFieldsToMap(c, fArray, schema, false);
             int colIdx = 0;
             for (String name : names) {
                 visitor.onCell(colIdx++, row.get(name));
@@ -1412,17 +1477,17 @@ public final class DocCodec {
     public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth) {
         Cursor c = new Cursor(line, maxDepth, 1_000_000);
         c.started = false;
-        return parseFieldsToMap(c, fields, schema, false);
+        return parseFieldsToMap(c, fields.toArray(new Field[fields.size()]), schema, false);
     }
 
-    private static Map<String, Object> parseFieldsToMap(Cursor c, List<Field> fields, SchemaRowMap.RowSchema schema, boolean inWrap) {
-        int n = fields.size();
+    private static Map<String, Object> parseFieldsToMap(Cursor c, Field[] fields, SchemaRowMap.RowSchema schema, boolean inWrap) {
+        int n = fields.length;
         Object[] values = new Object[n];
         long presentMask = 0L;
         BitSet largeMask = n > 64 ? new BitSet(n) : null;
 
         for (int i = 0; i < n; i++) {
-            Field f = fields.get(i);
+            Field f = fields[i];
             switch (f.kind) {
                 case CONST -> {
                     values[i] = copy(f.constVal);
@@ -1503,7 +1568,11 @@ public final class DocCodec {
                     if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
                 }
                 default -> {
-                    sepIn(c);
+                    if (c.started) {
+                        if (c.p < c.s.length() && c.s.charAt(c.p) == ',') c.p++;
+                        else throw c.err("expected ','");
+                    }
+                    c.started = true;
                     Object v = parseLeaf(c, f, inWrap);
                     if (v != ABSENT) {
                         values[i] = v;
@@ -1705,10 +1774,20 @@ public final class DocCodec {
         switch (f.kind) {
             case DICT -> {
                 if (atStop(c, inWrap)) return ABSENT;
-                int st = c.p;
-                while (!c.eof() && isDigit(c.peek())) c.p++;
-                if (st == c.p) throw c.err("expected dictionary index");
-                int idx = Integer.parseInt(c.s.substring(st, c.p));
+                int p = c.p;
+                String s = c.s;
+                int len = s.length();
+                int idx = 0;
+                int st = p;
+                while (p < len) {
+                    char ch = s.charAt(p);
+                    if (ch >= '0' && ch <= '9') {
+                        idx = idx * 10 + (ch - '0');
+                        p++;
+                    } else break;
+                }
+                if (p == st) throw c.err("expected dictionary index");
+                c.p = p;
                 if (idx >= f.dict.size()) throw c.err("dictionary index out of range");
                 return f.dict.get(idx);
             }
@@ -1772,8 +1851,10 @@ public final class DocCodec {
     private static String readRaw(Cursor c, boolean inWrap) {
         if (!c.eof() && c.peek() == '"') return readQuoted(c);
         int st = c.p;
-        while (!atStop(c, inWrap)) c.p++;
-        return c.s.substring(st, c.p);
+        boolean[] stop = inWrap ? STOP_WRAP : STOP_NORMAL;
+        int p = DocCursor.scanToStop(c.s, st, c.s.length(), stop);
+        c.p = p;
+        return DocCursor.internSub(c.s, st, p);
     }
 
     private static Object parseValue(Cursor c, boolean inWrap) {
@@ -1858,6 +1939,8 @@ public final class DocCodec {
                     hasFloat = true;
                 } else {
                     allDigits = false;
+                    p = DocCursor.scanToStop(s, p + 1, len, stop);
+                    break;
                 }
             } else if (c0 == '.' || c0 == 'e' || c0 == 'E') {
                 hasFloat = true;
@@ -1901,6 +1984,16 @@ public final class DocCodec {
             BigInteger bi = new BigInteger(tok);
             if (bi.bitLength() <= 63) return numFromLong(bi.longValue());
             return bi;
+        }
+        if (tok.length() <= 15) {
+            try {
+                double d = Double.parseDouble(tok);
+                if (!Double.isInfinite(d) && !Double.isNaN(d)) {
+                    BigDecimal bd = new BigDecimal(tok);
+                    if (BigDecimal.valueOf(d).compareTo(bd) == 0) return d;
+                    return bd;
+                }
+            } catch (Exception ignored) {}
         }
         BigDecimal bd = new BigDecimal(tok);
         double d = bd.doubleValue();
