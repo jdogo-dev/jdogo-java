@@ -9,6 +9,7 @@ public class DocCursor {
     public final int maxCollection;
     public int p;
     public int depth;
+    public boolean started;
 
     private static final ThreadLocal<String[]> STRING_CACHE = ThreadLocal.withInitial(() -> new String[256]);
 
