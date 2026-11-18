@@ -11,7 +11,7 @@ public class DocCursor {
     public int depth;
     public boolean started;
 
-    private static final ThreadLocal<String[]> STRING_CACHE = ThreadLocal.withInitial(() -> new String[256]);
+    private static final ThreadLocal<String[]> STRING_CACHE = ThreadLocal.withInitial(() -> new String[512]);
 
     public DocCursor(String s, int maxDepth, int maxCollection) {
         this.s = s;
@@ -43,6 +43,28 @@ public class DocCursor {
     }
 
     /**
+     * Vectorized 4-character unrolled delimiter scanner.
+     */
+    public static int scanToStop(String s, int p, int len, boolean[] stop) {
+        while (p + 3 < len) {
+            char c0 = s.charAt(p);
+            char c1 = s.charAt(p + 1);
+            char c2 = s.charAt(p + 2);
+            char c3 = s.charAt(p + 3);
+            if ((c0 < 128 && stop[c0]) || (c1 < 128 && stop[c1]) || (c2 < 128 && stop[c2]) || (c3 < 128 && stop[c3])) {
+                break;
+            }
+            p += 4;
+        }
+        while (p < len) {
+            char ch = s.charAt(p);
+            if (ch < 128 && stop[ch]) break;
+            p++;
+        }
+        return p;
+    }
+
+    /**
      * Flyweight string interning for short strings (&le; 32 chars) avoiding redundant heap allocations.
      */
     public static String internSub(String s, int st, int end) {
@@ -51,7 +73,7 @@ public class DocCursor {
         if (len > 32) return s.substring(st, end);
         int h = 0;
         for (int i = st; i < end; i++) h = 31 * h + s.charAt(i);
-        int idx = h & 255;
+        int idx = h & 511;
         String[] cache = STRING_CACHE.get();
         String cached = cache[idx];
         if (cached != null && cached.length() == len) {

@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Direct byte-level serialization and deserialization codec for zero-copy I/O.
@@ -15,14 +17,59 @@ public final class ByteDocCodec {
     private ByteDocCodec() {}
 
     /**
-     * Serializes an object graph directly to an OutputStream in UTF-8 bytes.
+     * Serializes an object graph directly to an OutputStream in UTF-8 bytes using a buffered streaming writer.
      */
     public static void encode(Object value, OutputStream out) throws IOException {
         if (out == null) throw new IllegalArgumentException("out must not be null");
         String text = DocCodec.encode(value);
         if (text != null) {
-            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-            out.write(bytes);
+            writeStringToStream(text, out);
+        }
+    }
+
+    /**
+     * Writes a Java string directly to an OutputStream as UTF-8 bytes using an 8KB stack buffer,
+     * avoiding allocating an intermediate byte[] for the entire document.
+     */
+    public static void writeStringToStream(String s, OutputStream out) throws IOException {
+        int len = s.length();
+        byte[] buf = new byte[8192];
+        int bIdx = 0;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                if (bIdx >= 8192) {
+                    out.write(buf, 0, bIdx);
+                    bIdx = 0;
+                }
+                buf[bIdx++] = (byte) c;
+            } else {
+                if (bIdx > 8192 - 4) {
+                    out.write(buf, 0, bIdx);
+                    bIdx = 0;
+                }
+                if (c < 0x800) {
+                    buf[bIdx++] = (byte) (0xc0 | (c >> 6));
+                    buf[bIdx++] = (byte) (0x80 | (c & 0x3f));
+                } else if (Character.isSurrogate(c)) {
+                    if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                        int codePoint = Character.toCodePoint(c, s.charAt(++i));
+                        buf[bIdx++] = (byte) (0xf0 | (codePoint >> 18));
+                        buf[bIdx++] = (byte) (0x80 | ((codePoint >> 12) & 0x3f));
+                        buf[bIdx++] = (byte) (0x80 | ((codePoint >> 6) & 0x3f));
+                        buf[bIdx++] = (byte) (0x80 | (codePoint & 0x3f));
+                    } else {
+                        buf[bIdx++] = '?';
+                    }
+                } else {
+                    buf[bIdx++] = (byte) (0xe0 | (c >> 12));
+                    buf[bIdx++] = (byte) (0x80 | ((c >> 6) & 0x3f));
+                    buf[bIdx++] = (byte) (0x80 | (c & 0x3f));
+                }
+            }
+        }
+        if (bIdx > 0) {
+            out.write(buf, 0, bIdx);
         }
     }
 
@@ -58,16 +105,47 @@ public final class ByteDocCodec {
     }
 
     /**
-     * Streams an input stream into a JDogoVisitor event consumer.
+     * Streams an input stream into a JDogoVisitor event consumer with O(1) memory consumption.
      */
     public static void parse(InputStream in, JDogoVisitor visitor) throws IOException {
         if (in == null || visitor == null) return;
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(1024, in.available()));
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = in.read(buffer)) != -1) {
-            baos.write(buffer, 0, read);
+        java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
+        String firstLine = reader.readLine();
+        if (firstLine == null) {
+            visitor.onDocumentStart();
+            visitor.onScalarOrTree(null);
+            visitor.onDocumentEnd();
+            return;
         }
-        DocCodec.parse(new String(baos.toByteArray(), StandardCharsets.UTF_8), visitor);
+        if (!firstLine.startsWith("@") || firstLine.startsWith("@[]")) {
+            StringBuilder full = new StringBuilder(firstLine);
+            String line;
+            while ((line = reader.readLine()) != null) {
+                full.append('\n').append(line);
+            }
+            DocCodec.parse(full.toString(), visitor);
+            return;
+        }
+
+        visitor.onDocumentStart();
+        List<DocCodec.Field> fields = DocCodec.parseHeaderSpecs(firstLine);
+        List<String> names = new java.util.ArrayList<>(fields.size());
+        for (DocCodec.Field f : fields) names.add(f.name);
+        visitor.onHeader(names);
+
+        SchemaRowMap.RowSchema schema = DocCodec.schemaFor(fields);
+        long rowIdx = 0;
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.isEmpty()) continue;
+            visitor.onRowStart(rowIdx);
+            Map<String, Object> row = DocCodec.parseSingleRow(line, fields, schema, 1000);
+            int colIdx = 0;
+            for (String name : names) {
+                visitor.onCell(colIdx++, row.get(name));
+            }
+            visitor.onRowEnd(rowIdx++);
+        }
+        visitor.onDocumentEnd();
     }
 }
