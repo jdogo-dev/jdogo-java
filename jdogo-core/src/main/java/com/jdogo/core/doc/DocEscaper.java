@@ -13,6 +13,7 @@ public final class DocEscaper {
 
     public static final boolean[] UNSAFE_PLAIN = new boolean[128];
     public static final boolean[] UNSAFE_WRAP = new boolean[128];
+    public static final boolean[] UNSAFE_KEY = new boolean[128];
     public static final boolean[] STOP_NORMAL = new boolean[128];
     public static final boolean[] STOP_WRAP = new boolean[128];
     private static final char[] HEX = "0123456789abcdef".toCharArray();
@@ -21,6 +22,7 @@ public final class DocEscaper {
         for (int i = 0; i < 0x20; i++) {
             UNSAFE_PLAIN[i] = true;
             UNSAFE_WRAP[i] = true;
+            UNSAFE_KEY[i] = true;
         }
         for (char c : new char[]{',', '[', ']', '{', '}', '\"', '\\', ';'}) {
             UNSAFE_PLAIN[c] = true;
@@ -28,6 +30,10 @@ public final class DocEscaper {
         }
         UNSAFE_WRAP['('] = true;
         UNSAFE_WRAP[')'] = true;
+
+        for (char c : new char[]{',', '[', ']', '{', '}', '(', ')', '\"', '\\', ';', '=', ':', '@', '?', '+', '^'}) {
+            UNSAFE_KEY[c] = true;
+        }
 
         for (char ch : new char[]{',', ']', '}', ';', '\n', '\r'}) {
             STOP_NORMAL[ch] = true;
@@ -108,14 +114,19 @@ public final class DocEscaper {
     }
 
     public static void writeKey(StringBuilder sb, String k) {
-        boolean q = k.isEmpty();
-        if (!q) {
-            for (int i = 0; i < k.length(); i++) {
-                char ch = k.charAt(i);
-                if (ch < 0x20 || ",[]{}()\"\\;=:@?+^".indexOf(ch) >= 0) { q = true; break; }
+        int n = k.length();
+        if (n == 0) {
+            quote(sb, k);
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            char ch = k.charAt(i);
+            if (ch < 128 && UNSAFE_KEY[ch]) {
+                quote(sb, k);
+                return;
             }
         }
-        if (q) quote(sb, k); else sb.append(k);
+        sb.append(k);
     }
 
     public static String quote(String s) {
@@ -160,6 +171,49 @@ public final class DocEscaper {
             }
         }
         sb.append('\"');
+    }
+
+    public static void appendNumToken(StringBuilder sb, Number n) {
+        if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte || n instanceof BigInteger) {
+            sb.append(n);
+            return;
+        } else if (n instanceof BigDecimal bd) {
+            if (bd.scale() > 0) {
+                BigDecimal st = bd.stripTrailingZeros();
+                if (st.scale() <= 0 && st.precision() - st.scale() <= 18) {
+                    sb.append(st.toBigInteger());
+                    return;
+                }
+            }
+            appendTrimmed(sb, bd.toString());
+        } else if (n instanceof Float fl) {
+            if (fl.isNaN() || fl.isInfinite()) { quote(sb, "null"); return; }
+            float f = fl;
+            if (f == Math.rint(f) && Math.abs(f) < 1e7f) {
+                sb.append((long) f);
+                return;
+            }
+            appendTrimmed(sb, Float.toString(f));
+        } else {
+            double d = n.doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) { quote(sb, "null"); return; }
+            if (d == Math.rint(d) && Math.abs(d) < 1e15) {
+                sb.append((long) d);
+                return;
+            }
+            appendTrimmed(sb, Double.toString(d));
+        }
+    }
+
+    private static void appendTrimmed(StringBuilder sb, String s) {
+        if (s.startsWith("0.")) {
+            sb.append(s, 1, s.length());
+        } else if (s.startsWith("-0.")) {
+            sb.append('-');
+            sb.append(s, 2, s.length());
+        } else {
+            sb.append(s);
+        }
     }
 
     public static String numToken(Number n) {

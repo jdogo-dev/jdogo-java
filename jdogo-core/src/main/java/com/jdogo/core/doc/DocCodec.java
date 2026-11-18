@@ -549,6 +549,38 @@ public final class DocCodec {
                         break;
                     }
                 }
+            } else if (f.kind == PREFIX && sampleRows < nMaps) {
+                String pfx = f.prefix;
+                String kName = keys.get(k);
+                for (int r = sampleRows; r < nMaps; r++) {
+                    Map<?, ?> m = maps.get(r);
+                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    if (!(v instanceof String s)) {
+                        f.kind = ANY;
+                        f.prefix = null;
+                        break;
+                    }
+                    while (!s.startsWith(pfx)) {
+                        pfx = pfx.substring(0, pfx.length() - 1);
+                        if (pfx.length() < 3) {
+                            f.kind = ANY;
+                            f.prefix = null;
+                            break;
+                        }
+                    }
+                    if (f.prefix == null) break;
+                }
+                if (f.prefix != null) f.prefix = pfx;
+            } else if (f.kind == DELTA && sampleRows < nMaps) {
+                String kName = keys.get(k);
+                for (int r = sampleRows; r < nMaps; r++) {
+                    Map<?, ?> m = maps.get(r);
+                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    if (v != null && !(v instanceof Number)) {
+                        f.kind = ANY;
+                        break;
+                    }
+                }
             }
             out.add(f);
         }
@@ -1128,14 +1160,22 @@ public final class DocCodec {
     private static void writeInline(StringBuilder sb, Object v, boolean inWrap, boolean top) {
         if (v == null) { sb.append('~'); return; }
         if (v instanceof String s) { writeString(sb, s, inWrap, top); return; }
-        if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
         if (v instanceof Integer i) { sb.append(i.intValue()); return; }
         if (v instanceof Long l) { sb.append(l.longValue()); return; }
+        if (v instanceof Double d) {
+            double val = d;
+            if (val == Math.rint(val) && Math.abs(val) < 1e15) {
+                sb.append((long) val);
+            } else {
+                DocEscaper.appendNumToken(sb, d);
+            }
+            return;
+        }
+        if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
         if (v instanceof Short s) { sb.append(s.shortValue()); return; }
         if (v instanceof Byte b) { sb.append(b.byteValue()); return; }
         if (v instanceof Number n) {
-            String t = numToken(n);
-            if (t == null) quote(sb, n.toString()); else sb.append(t);
+            DocEscaper.appendNumToken(sb, n);
             return;
         }
         if (v instanceof Collection<?> c) {
@@ -1265,13 +1305,15 @@ public final class DocCodec {
             while (!c.eof()) {
                 c.expect('\n');
                 if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
-                rows.add(parseFieldsToMap(c, fields, schema, new boolean[1], false));
+                c.started = false;
+                rows.add(parseFieldsToMap(c, fields, schema, false));
             }
             return rows;
         }
         if (mode == 1) {
             c.expect('\n');
-            Map<String, Object> row = parseFieldsToMap(c, fields, schema, new boolean[1], false);
+            c.started = false;
+            Map<String, Object> row = parseFieldsToMap(c, fields, schema, false);
             if (!c.eof()) throw c.err("unexpected trailing data");
             return row;
         }
@@ -1280,8 +1322,8 @@ public final class DocCodec {
             c.expect('\n');
             if (out.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
             String key = readRaw(c, false);
-            boolean[] started = {true};
-            out.put(key, parseFieldsToMap(c, fields, schema, started, false));
+            c.started = true;
+            out.put(key, parseFieldsToMap(c, fields, schema, false));
         }
         return out;
     }
@@ -1333,7 +1375,8 @@ public final class DocCodec {
         while (!c.eof()) {
             c.expect('\n');
             visitor.onRowStart(rowIdx);
-            Map<String, Object> row = parseFieldsToMap(c, fields, schema, new boolean[1], false);
+            c.started = false;
+            Map<String, Object> row = parseFieldsToMap(c, fields, schema, false);
             int colIdx = 0;
             for (String name : names) {
                 visitor.onCell(colIdx++, row.get(name));
@@ -1368,10 +1411,11 @@ public final class DocCodec {
 
     public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth) {
         Cursor c = new Cursor(line, maxDepth, 1_000_000);
-        return parseFieldsToMap(c, fields, schema, new boolean[1], false);
+        c.started = false;
+        return parseFieldsToMap(c, fields, schema, false);
     }
 
-    private static Map<String, Object> parseFieldsToMap(Cursor c, List<Field> fields, SchemaRowMap.RowSchema schema, boolean[] started, boolean inWrap) {
+    private static Map<String, Object> parseFieldsToMap(Cursor c, List<Field> fields, SchemaRowMap.RowSchema schema, boolean inWrap) {
         int n = fields.size();
         Object[] values = new Object[n];
         long presentMask = 0L;
@@ -1387,11 +1431,11 @@ public final class DocCodec {
                 case OBJ -> {
                     if (!f.wrapped) {
                         Map<String, Object> sub = new LinkedHashMap<>();
-                        parseFields(c, f.sub, sub, started, inWrap);
+                        parseFields(c, f.sub, sub, inWrap);
                         values[i] = sub;
                         if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
                     } else {
-                        sepIn(c, started);
+                        sepIn(c);
                         if (atStop(c, inWrap)) break;
                         if (atNullToken(c, inWrap)) {
                             c.p++;
@@ -1402,7 +1446,10 @@ public final class DocCodec {
                         c.expect('(');
                         c.enter();
                         Map<String, Object> sub = new LinkedHashMap<>();
-                        parseFields(c, f.sub, sub, new boolean[1], true);
+                        boolean prevStarted = c.started;
+                        c.started = false;
+                        parseFields(c, f.sub, sub, true);
+                        c.started = prevStarted;
                         c.leave();
                         c.expect(')');
                         values[i] = sub;
@@ -1410,7 +1457,7 @@ public final class DocCodec {
                     }
                 }
                 case ARR -> {
-                    sepIn(c, started);
+                    sepIn(c);
                     if (atStop(c, inWrap)) break;
                     if (atNullToken(c, inWrap)) {
                         c.p++;
@@ -1431,13 +1478,19 @@ public final class DocCodec {
                                 else {
                                     c.expect('(');
                                     Map<String, Object> el = new LinkedHashMap<>();
-                                    parseFields(c, f.sub, el, new boolean[1], true);
+                                    boolean prevStarted = c.started;
+                                    c.started = false;
+                                    parseFields(c, f.sub, el, true);
+                                    c.started = prevStarted;
                                     c.expect(')');
                                     list.add(el);
                                 }
                             } else {
                                 Map<String, Object> el = new LinkedHashMap<>();
-                                parseFields(c, f.sub, el, new boolean[1], inWrap);
+                                boolean prevStarted = c.started;
+                                c.started = false;
+                                parseFields(c, f.sub, el, inWrap);
+                                c.started = prevStarted;
                                 list.add(el);
                             }
                             if (!c.eof() && c.peek() == ';') { c.p++; continue; }
@@ -1450,7 +1503,7 @@ public final class DocCodec {
                     if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
                 }
                 default -> {
-                    sepIn(c, started);
+                    sepIn(c);
                     Object v = parseLeaf(c, f, inWrap);
                     if (v != ABSENT) {
                         values[i] = v;
@@ -1555,9 +1608,9 @@ public final class DocCodec {
     public static final boolean[] STOP_NORMAL = DocEscaper.STOP_NORMAL;
     public static final boolean[] STOP_WRAP = DocEscaper.STOP_WRAP;
 
-    private static void sepIn(Cursor c, boolean[] started) {
-        if (started[0]) c.expect(',');
-        started[0] = true;
+    private static void sepIn(Cursor c) {
+        if (c.started) c.expect(',');
+        c.started = true;
     }
 
     private static boolean atStop(Cursor c, boolean inWrap) {
@@ -1574,30 +1627,33 @@ public final class DocCodec {
         return stop;
     }
 
-    private static void parseFields(Cursor c, List<Field> fields, Map<String, Object> out, boolean[] started, boolean inWrap) {
+    private static void parseFields(Cursor c, List<Field> fields, Map<String, Object> out, boolean inWrap) {
         for (Field f : fields) {
             switch (f.kind) {
                 case CONST -> out.put(f.name, copy(f.constVal));
                 case OBJ -> {
                     if (!f.wrapped) {
                         Map<String, Object> sub = new LinkedHashMap<>();
-                        parseFields(c, f.sub, sub, started, inWrap);
+                        parseFields(c, f.sub, sub, inWrap);
                         out.put(f.name, sub);
                     } else {
-                        sepIn(c, started);
+                        sepIn(c);
                         if (atStop(c, inWrap)) break;
                         if (atNullToken(c, inWrap)) { c.p++; out.put(f.name, null); break; }
                         c.expect('(');
                         c.enter();
                         Map<String, Object> sub = new LinkedHashMap<>();
-                        parseFields(c, f.sub, sub, new boolean[1], true);
+                        boolean prevStarted = c.started;
+                        c.started = false;
+                        parseFields(c, f.sub, sub, true);
+                        c.started = prevStarted;
                         c.leave();
                         c.expect(')');
                         out.put(f.name, sub);
                     }
                 }
                 case ARR -> {
-                    sepIn(c, started);
+                    sepIn(c);
                     if (atStop(c, inWrap)) break;
                     if (atNullToken(c, inWrap)) { c.p++; out.put(f.name, null); break; }
                     c.expect('[');
@@ -1613,13 +1669,19 @@ public final class DocCodec {
                                 else {
                                     c.expect('(');
                                     Map<String, Object> el = new LinkedHashMap<>();
-                                    parseFields(c, f.sub, el, new boolean[1], true);
+                                    boolean prevStarted = c.started;
+                                    c.started = false;
+                                    parseFields(c, f.sub, el, true);
+                                    c.started = prevStarted;
                                     c.expect(')');
                                     list.add(el);
                                 }
                             } else {
                                 Map<String, Object> el = new LinkedHashMap<>();
-                                parseFields(c, f.sub, el, new boolean[1], inWrap);
+                                boolean prevStarted = c.started;
+                                c.started = false;
+                                parseFields(c, f.sub, el, inWrap);
+                                c.started = prevStarted;
                                 list.add(el);
                             }
                             if (!c.eof() && c.peek() == ';') { c.p++; continue; }
@@ -1631,7 +1693,7 @@ public final class DocCodec {
                     out.put(f.name, list);
                 }
                 default -> {
-                    sepIn(c, started);
+                    sepIn(c);
                     Object v = parseLeaf(c, f, inWrap);
                     if (v != ABSENT) out.put(f.name, v);
                 }
@@ -1780,6 +1842,7 @@ public final class DocCodec {
         int digitStart = p;
         boolean allDigits = true;
         long intVal = 0;
+        boolean hasFloat = false;
         while (p < len) {
             char c0 = s.charAt(p);
             if (c0 < 128 && stop[c0]) break;
@@ -1790,9 +1853,14 @@ public final class DocCodec {
                     } else {
                         allDigits = false;
                     }
+                } else if (c0 == '.' || c0 == 'e' || c0 == 'E') {
+                    allDigits = false;
+                    hasFloat = true;
                 } else {
                     allDigits = false;
                 }
+            } else if (c0 == '.' || c0 == 'e' || c0 == 'E') {
+                hasFloat = true;
             }
             p++;
         }
@@ -1817,6 +1885,7 @@ public final class DocCodec {
         }
 
         String tok = DocCursor.internSub(s, st, p);
+        if (hasFloat && looksNumeric(tok)) return parseNumber(tok);
         if (looksNumeric(tok)) return parseNumber(tok);
         return tok;
     }
