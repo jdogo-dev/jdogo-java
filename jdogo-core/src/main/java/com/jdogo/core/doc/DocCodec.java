@@ -335,6 +335,20 @@ public final class DocCodec {
         int nFields = fields.size();
         Field[] fArray = fields.toArray(new Field[nFields]);
         int nRows = rows.size();
+        if (nRows == 0) return;
+
+        Map<?, ?> first = rows.get(0);
+        boolean directValuesOrder = false;
+        if (first instanceof LinkedHashMap<?, ?> lhm0 && lhm0.size() == nFields) {
+            directValuesOrder = true;
+            int idx = 0;
+            for (Object k : lhm0.keySet()) {
+                if (!fArray[idx++].name.equals(k)) {
+                    directValuesOrder = false;
+                    break;
+                }
+            }
+        }
 
         for (int r = 0; r < nRows; r++) {
             sb.append('\n');
@@ -347,6 +361,20 @@ public final class DocCodec {
                     Field f = fArray[i];
                     if (f.kind == CONST) continue;
                     Object v = vals[i];
+                    if (started) sb.append(',');
+                    started = true;
+                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                        sb.append('^');
+                    } else {
+                        writeLeaf(sb, f, v, false);
+                        if (f.kind == ANY) f.prevVal = v;
+                    }
+                }
+            } else if (directValuesOrder && m instanceof LinkedHashMap<?, ?> lhm && m.size() == nFields) {
+                int i = 0;
+                for (Object v : lhm.values()) {
+                    Field f = fArray[i++];
+                    if (f.kind == CONST) continue;
                     if (started) sb.append(',');
                     started = true;
                     if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
@@ -637,24 +665,29 @@ public final class DocCodec {
         }
         if (cacheKey == null) return null;
 
-        for (Object row : list) {
-            if (!(row instanceof Map<?, ?> m) || m.size() != firstMap.size()) return null;
-        }
-
         CompiledSchema cached = SCHEMA_CACHE.get(cacheKey);
         if (cached != null) {
-            boolean matches = true;
+            int nRows = list.size();
+            int nFields = cached.fields.length;
+            boolean hasDelta = false;
             for (Field f : cached.fields) {
-                if (!firstMap.containsKey(f.name)) { matches = false; break; }
-                if (f.kind == DELTA) {
-                    for (Object row : list) {
-                        Object val = ((Map<?, ?>) row).get(f.name);
-                        if (val != null && !(val instanceof Number)) { matches = false; break; }
-                    }
-                }
-                if (!matches) break;
+                if (f.kind == DELTA) { hasDelta = true; break; }
             }
-            if (matches) {
+            boolean valid = true;
+            for (int r = 0; r < nRows; r++) {
+                Object row = list.get(r);
+                if (!(row instanceof Map<?, ?> m) || m.size() != nFields) { valid = false; break; }
+                if (hasDelta) {
+                    for (Field f : cached.fields) {
+                        if (f.kind == DELTA) {
+                            Object val = m.get(f.name);
+                            if (val != null && !(val instanceof Number)) { valid = false; break; }
+                        }
+                    }
+                    if (!valid) break;
+                }
+            }
+            if (valid) {
                 return cached.encode(list);
             }
         }
