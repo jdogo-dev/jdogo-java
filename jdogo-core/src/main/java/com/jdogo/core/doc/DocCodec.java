@@ -184,6 +184,10 @@ public final class DocCodec {
             String fast = tryEncodeWithMemoizedSchema(list, firstMap);
             if (fast != null) return fast;
         }
+        return encodeOptimized(v);
+    }
+
+    public static String encodeOptimized(Object v) {
         Opts first = new Opts(true, true);
         String best = encodeWith(v, first);
         if (best != null && first.sawNested) {
@@ -795,6 +799,20 @@ public final class DocCodec {
             }
             return false;
         }
+
+        public boolean hasDict() {
+            for (Field f : fields) {
+                if (f.kind == DICT) return true;
+            }
+            return false;
+        }
+
+        public boolean hasDelta() {
+            for (Field f : fields) {
+                if (f.kind == DELTA) return true;
+            }
+            return false;
+        }
     }
 
     public static final class ShapeKey {
@@ -877,9 +895,11 @@ public final class DocCodec {
         }
 
         CompiledSchema cs = compile(list);
-        if (cs != null && cs.isFlat() && !cs.hasConst()) {
-            if (SCHEMA_CACHE.size() < 256) {
-                SCHEMA_CACHE.put(cacheKey, cs);
+        if (cs != null && cs.isFlat()) {
+            if (!cs.hasConst() && !cs.hasDict() && !cs.hasDelta()) {
+                if (SCHEMA_CACHE.size() < 256) {
+                    SCHEMA_CACHE.put(cacheKey, cs);
+                }
             }
             return cs.encode(list);
         }
@@ -1006,7 +1026,7 @@ public final class DocCodec {
                 int plain = 0, dc = 0;
                 for (Object v : vals) plain += (digits(((Number) v).longValue()) + 2) / 3;
                 for (long x : d) dc += (digits(x) + 2) / 3;
-                if (dc <= plain * 0.7) {
+                if (dc <= plain * 0.85) {
                     f.kind = DELTA;
                     return;
                 }
@@ -1044,8 +1064,8 @@ public final class DocCodec {
         double plain = 0;
         for (Object v : vals) plain += tokEstStr((String) v);
 
-        // dictionary
-        double bestCost = plain * 0.8;
+        // dictionary: activate if dictionary representation achieves at least 5% net token savings
+        double bestCost = plain * 0.95;
         int bestKind = ANY;
         Map<String, Integer> distinct = null;
         if (canDict) {
@@ -1128,11 +1148,15 @@ public final class DocCodec {
     }
 
     private static int tokEstStr(String s) {
-        return tokEst(s) + (needsQuoteRaw(s, false, false) ? 2 : 0);
+        if (s == null || s.isEmpty()) return 1;
+        int cost = tokEst(s);
+        if (needsQuoteRaw(s, false, false)) cost += 2;
+        return cost;
     }
 
-    /** Rough BPE cost model used only to decide whether a transform is worth it. */
+    /** Calibrated BPE cost model used to decide whether a transform is worth it. */
     private static int tokEst(String s) {
+        if (s == null || s.isEmpty()) return 0;
         int tokens = 0, i = 0, n = s.length();
         while (i < n) {
             char c = s.charAt(i);
@@ -1142,14 +1166,16 @@ public final class DocCodec {
                 tokens += (j - i + 2) / 3;
             } else if (Character.isLetter(c)) {
                 while (j < n && Character.isLetter(s.charAt(j))) j++;
-                tokens += Math.max(1, (j - i + 3) / 5);
+                tokens += Math.max(1, (j - i + 2) / 4);
+            } else if (Character.isWhitespace(c)) {
+                j++;
             } else {
                 j++;
                 tokens++;
             }
             i = j;
         }
-        return tokens;
+        return Math.max(1, tokens);
     }
 
     private static int cellCount(List<Field> fields) {

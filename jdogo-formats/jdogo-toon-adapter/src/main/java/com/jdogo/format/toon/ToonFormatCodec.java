@@ -77,6 +77,34 @@ public class ToonFormatCodec implements FormatCodec {
             return;
         }
 
+        if (first instanceof Map<?, ?> firstMap) {
+            List<String> keys = new ArrayList<>();
+            for (Object k : firstMap.keySet()) keys.add(String.valueOf(k));
+            writer.write("[" + count + "]{");
+            for (int i = 0; i < keys.size(); i++) {
+                if (i > 0) writer.write(",");
+                writer.write(keys.get(i));
+            }
+            writer.write("}:\n");
+
+            int rowIndex = 0;
+            for (Object item : coll) {
+                if (rowIndex++ > 0) writer.write("\n");
+                writer.write("  ");
+                if (item == null) {
+                    writer.write("null");
+                    continue;
+                }
+                Map<?, ?> mapItem = (Map<?, ?>) item;
+                for (int i = 0; i < keys.size(); i++) {
+                    if (i > 0) writer.write(",");
+                    Object val = mapItem.get(keys.get(i));
+                    writer.write(formatToonValue(val));
+                }
+            }
+            return;
+        }
+
         ClassDescriptor desc = ClassIntrospector.describe(first.getClass());
         List<PropertyDescriptor> props = desc.getProperties();
 

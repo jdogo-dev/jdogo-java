@@ -13,6 +13,7 @@ import com.jdogo.api.OptimizationStrategy;
 import com.jdogo.context.core.ContextDelta;
 import com.jdogo.context.core.ContextDiffEngine;
 import com.jdogo.context.core.ContextSnapshot;
+import com.jdogo.core.doc.DocCodec;
 import com.jdogo.core.mapper.JDogoCoreMapper;
 
 import java.io.*;
@@ -238,52 +239,140 @@ public class JDogoCli {
     }
 
     private static int executeBenchmark(String[] args, PrintStream out, PrintStream err) throws Exception {
-        String filePath = args.length > 1 ? args[1] : null;
+        String filePath = null;
+        String compareArg = "json,jdogo";
+        String tokenizerArg = "o200k_base";
+        String reportArg = null;
+
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].equals("--compare") && i + 1 < args.length) {
+                compareArg = args[++i];
+            } else if (args[i].startsWith("--compare=")) {
+                compareArg = args[i].substring("--compare=".length());
+            } else if (args[i].equals("--tokenizer") && i + 1 < args.length) {
+                tokenizerArg = args[++i];
+            } else if (args[i].startsWith("--tokenizer=")) {
+                tokenizerArg = args[i].substring("--tokenizer=".length());
+            } else if (args[i].equals("--report") && i + 1 < args.length) {
+                reportArg = args[++i];
+            } else if (args[i].startsWith("--report=")) {
+                reportArg = args[i].substring("--report=".length());
+            } else if (filePath == null && !args[i].startsWith("-")) {
+                filePath = args[i];
+            }
+        }
+
         String input = readInput(filePath);
         Object data = jsonMapper.readValue(input, Object.class);
 
         int rows = (data instanceof Collection<?> c) ? c.size() : 1;
-        int iterations = 1000;
+        int iterations = Math.min(1000, Math.max(50, 100_000 / Math.max(1, rows)));
 
-        JDogoMapper mapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.COMPACT).build());
+        boolean doJson = compareArg.contains("json");
+        boolean doToon = compareArg.contains("toon");
+        boolean doJdogo = compareArg.contains("jdogo");
 
-        // Warmup
-        for (int i = 0; i < 50; i++) {
-            String s = mapper.encode(data);
-            mapper.decode(s, Object.class);
+        JDogoMapper jsonCompactMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.JSON).build());
+        JDogoMapper jdogoMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.COMPACT).build());
+        JDogoMapper toonMapper = null;
+        if (doToon) {
+            try {
+                toonMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.TOON).build());
+            } catch (Exception ignored) {}
         }
-
-        // Measure Encode
-        long startEncode = System.nanoTime();
-        String encoded = "";
-        for (int i = 0; i < iterations; i++) {
-            encoded = mapper.encode(data);
-        }
-        long encodeNanos = System.nanoTime() - startEncode;
-        double encodeMs = encodeNanos / 1_000_000.0;
-        double encodeRps = ((double) rows * iterations) / (encodeNanos / 1_000_000_000.0);
-
-        // Measure Decode
-        long startDecode = System.nanoTime();
-        for (int i = 0; i < iterations; i++) {
-            mapper.decode(encoded, Object.class);
-        }
-        long decodeNanos = System.nanoTime() - startDecode;
-        double decodeMs = decodeNanos / 1_000_000.0;
-        double decodeRps = ((double) rows * iterations) / (decodeNanos / 1_000_000_000.0);
-
-        int jsonBytes = input.getBytes(StandardCharsets.UTF_8).length;
-        int jdogoBytes = encoded.getBytes(StandardCharsets.UTF_8).length;
-        double reductionPct = ((double)(jsonBytes - jdogoBytes) / Math.max(1, jsonBytes)) * 100.0;
 
         out.println("=== JDogo Serialization & Deserialization Benchmark ===");
-        out.printf("Iterations          : %,d%n", iterations);
-        out.printf("Records / Batch     : %,d%n", rows);
-        out.printf("Encode Throughput   : %,.0f records/sec (%.2f ms total)%n", encodeRps, encodeMs);
-        out.printf("Decode Throughput   : %,.0f records/sec (%.2f ms total)%n", decodeRps, decodeMs);
-        out.printf("JSON Size           : %,d bytes%n", jsonBytes);
-        out.printf("JDogo Size          : %,d bytes (%.2f%% reduction)%n", jdogoBytes, reductionPct);
-        out.println("=======================================================");
+        out.println("=== JDogo 2.1 Multi-Format Competitive Benchmark ===");
+        out.printf("Dataset Records: %,d | Warmup & Measurement: %,d iterations | Target Tokenizer: %s%n", rows, iterations, tokenizerArg);
+        out.println("--------------------------------------------------------------------------------------------------");
+        out.printf("%-18s | %-12s | %-14s | %-18s | %-18s%n",
+                "Format", "Tokens", "Wire Bytes", "Encode Throughput", "Decode Throughput");
+        out.println("--------------------------------------------------------------------------------------------------");
+
+        StringBuilder reportSb = new StringBuilder();
+        if (reportArg != null) {
+            reportSb.append("# JDogo 2.1 Competitive Benchmark Report\n\n");
+            reportSb.append(String.format("- Records: %,d\n- Target Tokenizer: %s\n\n", rows, tokenizerArg));
+            reportSb.append("| Format | Tokens | Wire Bytes | Encode Throughput | Decode Throughput |\n");
+            reportSb.append("|---|---|---|---|---|\n");
+        }
+
+        // 1. Minified JSON
+        if (doJson) {
+            String jsonEnc = jsonCompactMapper.encode(data);
+            int jsonBytes = jsonEnc.getBytes(StandardCharsets.UTF_8).length;
+            int jsonTokens = com.jdogo.ai.tokenizer.ModelTokenizer.countTokensForModel(jsonEnc, tokenizerArg).tokenCount();
+
+            long t0 = System.nanoTime();
+            for (int i = 0; i < iterations; i++) jsonCompactMapper.encode(data);
+            long encNs = System.nanoTime() - t0;
+            double encRps = ((double) rows * iterations) / (encNs / 1_000_000_000.0);
+
+            long t1 = System.nanoTime();
+            for (int i = 0; i < iterations; i++) jsonCompactMapper.decode(jsonEnc, Object.class);
+            long decNs = System.nanoTime() - t1;
+            double decRps = ((double) rows * iterations) / (decNs / 1_000_000_000.0);
+
+            out.printf("%-18s | %-12d | %-14s | %,-18.0f | %,-18.0f%n",
+                    "Minified JSON", jsonTokens, String.format("%,d B", jsonBytes), encRps, decRps);
+            if (reportArg != null) {
+                reportSb.append(String.format(Locale.US, "| Minified JSON | %,d | %,d B | %,.0f rec/s | %,.0f rec/s |\n",
+                        jsonTokens, jsonBytes, encRps, decRps));
+            }
+        }
+
+        // 2. TOON
+        if (doToon && toonMapper != null) {
+            try {
+                String toonEnc = toonMapper.encode(data);
+                int toonBytes = toonEnc.getBytes(StandardCharsets.UTF_8).length;
+                int toonTokens = com.jdogo.ai.tokenizer.ModelTokenizer.countTokensForModel(toonEnc, tokenizerArg).tokenCount();
+
+                long t0 = System.nanoTime();
+                for (int i = 0; i < iterations; i++) toonMapper.encode(data);
+                long encNs = System.nanoTime() - t0;
+                double encRps = ((double) rows * iterations) / (encNs / 1_000_000_000.0);
+
+                out.printf("%-18s | %-12d | %-14s | %,-18.0f | %-18s%n",
+                        "TOON", toonTokens, String.format("%,d B", toonBytes), encRps, "N/A");
+                if (reportArg != null) {
+                    reportSb.append(String.format(Locale.US, "| TOON | %,d | %,d B | %,.0f rec/s | N/A |\n",
+                            toonTokens, toonBytes, encRps));
+                }
+            } catch (Exception e) {
+                out.printf("%-18s | Error: %s%n", "TOON", e.getMessage());
+            }
+        }
+
+        // 3. JDogo
+        if (doJdogo) {
+            String jdogoEnc = DocCodec.encodeOptimized(data);
+            int jdogoBytes = jdogoEnc.getBytes(StandardCharsets.UTF_8).length;
+            int jdogoTokens = com.jdogo.ai.tokenizer.ModelTokenizer.countTokensForModel(jdogoEnc, tokenizerArg).tokenCount();
+
+            long t0 = System.nanoTime();
+            for (int i = 0; i < iterations; i++) DocCodec.encodeOptimized(data);
+            long encNs = System.nanoTime() - t0;
+            double encRps = ((double) rows * iterations) / (encNs / 1_000_000_000.0);
+
+            long t1 = System.nanoTime();
+            for (int i = 0; i < iterations; i++) DocCodec.decode(jdogoEnc);
+            long decNs = System.nanoTime() - t1;
+            double decRps = ((double) rows * iterations) / (decNs / 1_000_000_000.0);
+
+            out.printf("%-18s | %-12d | %-14s | %,-18.0f | %,-18.0f%n",
+                    "JDogo 2.1", jdogoTokens, String.format("%,d B", jdogoBytes), encRps, decRps);
+            if (reportArg != null) {
+                reportSb.append(String.format(Locale.US, "| JDogo 2.1 | %,d | %,d B | %,.0f rec/s | %,.0f rec/s |\n",
+                        jdogoTokens, jdogoBytes, encRps, decRps));
+            }
+        }
+        out.println("==================================================================================================");
+
+        if (reportArg != null) {
+            Files.writeString(Paths.get(reportArg), reportSb.toString(), StandardCharsets.UTF_8);
+            out.printf("Report exported to: %s%n", reportArg);
+        }
         return 0;
     }
 
