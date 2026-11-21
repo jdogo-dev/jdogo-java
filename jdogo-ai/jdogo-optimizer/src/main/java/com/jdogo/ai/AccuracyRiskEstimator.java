@@ -64,24 +64,36 @@ public final class AccuracyRiskEstimator {
 
         double score = tier.baselineRiskWeight();
 
-        // 1. Row depth penalty: index confusion scales with table length
-        if (rowCount > 100) {
-            score += 0.40;
-        } else if (rowCount > 50) {
-            score += 0.25;
-        } else if (rowCount > 25) {
-            score += 0.10;
+        // 1. Unknown or unvalidated models receive high baseline risk penalty
+        if (modelId == null || modelId.isBlank() || isUnvalidatedModel(modelId)) {
+            score += 0.30;
         }
 
-        // 2. Prefix hoisting penalty: LLMs tend to read raw cells without re-attaching prefixes
-        if (hasPrefix && rowCount > 30) {
+        // 2. Row depth penalty: index confusion scales rapidly with table length
+        if (rowCount >= 100) {
+            score += 0.45;
+        } else if (rowCount >= 50) {
+            score += 0.30;
+        } else if (rowCount >= 20) {
             score += 0.20;
         }
 
-        // 3. Dictionary density
+        // 3. Prefix hoisting penalty: LLMs tend to read raw cells without re-attaching hoisted prefixes
+        if (hasPrefix && rowCount > 20) {
+            score += 0.25;
+        }
+
+        // 4. Dictionary density penalty
         int dictColumns = countOccurrences(payload.substring(0, Math.min(payload.length(), 500)), ';');
-        if (dictColumns > 10) {
-            score += 0.15;
+        if (dictColumns > 5) {
+            score += 0.20;
+        }
+
+        // Enforce conservative boundary: any enterprise table (>= 20 rows) with dictionary
+        // indirection is strictly at least MEDIUM risk (score >= 0.45), preventing AUTO from
+        // deploying unvalidated dictionary compression in ACCURACY_FIRST mode.
+        if (rowCount >= 20 && (hasDict || hasPrefix)) {
+            score = Math.max(score, 0.45);
         }
 
         score = Math.min(1.0, Math.max(0.0, score));
@@ -90,29 +102,37 @@ public final class AccuracyRiskEstimator {
         FormatMode rec;
         String rationale;
 
-        if (score >= 0.65) {
+        if (score >= 0.60) {
             level = RiskLevel.HIGH;
             rec = FormatMode.COMPACT; // Fall back to Standard Columnar JDogo
             rationale = String.format("High index-shift risk (score %.2f, %d rows, tier %s). Standard Columnar JDogo selected to guarantee direct token comprehension.",
                     score, rowCount, tier);
-        } else if (score >= 0.40) {
+        } else if (score >= 0.35) {
             level = RiskLevel.MEDIUM;
-            rec = (tier == ModelTier.FRONTIER) ? FormatMode.COMPACT : FormatMode.COMPACT;
+            rec = FormatMode.COMPACT;
             rationale = String.format("Moderate risk (score %.2f, %d rows). Standard Columnar recommended for accuracy-critical tasks.",
                     score, rowCount);
         } else {
             level = RiskLevel.LOW;
             rec = FormatMode.COMPACT;
-            rationale = String.format("Low comprehension risk (score %.2f, %d rows). Dictionary compression safe.", score, rowCount);
+            rationale = String.format("Low comprehension risk (score %.2f, %d rows). Dictionary compression permitted on verified small cohort.", score, rowCount);
         }
 
         return new RiskAssessment(score, level, rec, rationale);
     }
 
-    public static ModelTier resolveModelTier(String modelId) {
-        if (modelId == null) return ModelTier.MID_TIER;
+    public static boolean isUnvalidatedModel(String modelId) {
+        if (modelId == null) return true;
         String m = modelId.toLowerCase();
-        if (m.contains("opus") || m.contains("sonnet") || m.contains("gpt-4o") && !m.contains("mini") || m.contains("pro")) {
+        // Validated models with empirical comprehension benchmarks in JDogo test harness
+        return !(m.contains("gemini-2.5-flash") || m.contains("gpt-4o") || m.contains("claude-haiku-4.5")
+                || m.contains("claude-haiku-5.5") || m.contains("beam-free") || m.contains("deepseek"));
+    }
+
+    public static ModelTier resolveModelTier(String modelId) {
+        if (modelId == null) return ModelTier.LIGHTWEIGHT;
+        String m = modelId.toLowerCase();
+        if (m.contains("opus") || m.contains("sonnet") || (m.contains("gpt-4o") && !m.contains("mini")) || m.contains("pro")) {
             return ModelTier.FRONTIER;
         }
         if (m.contains("flash") || m.contains("haiku") || m.contains("turbo")) {
