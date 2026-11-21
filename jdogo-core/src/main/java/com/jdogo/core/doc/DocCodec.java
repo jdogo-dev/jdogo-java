@@ -187,6 +187,17 @@ public final class DocCodec {
         return encodeOptimized(v);
     }
 
+    /**
+     * Standard baseline JDogo encoding: schema-hoisted tabular representation
+     * WITHOUT value-level transforms (no dictionary, no deltas, no prefix hoisting).
+     */
+    public static String encodeStandard(Object v) {
+        String res = encodeWith(v, new Opts(false, false));
+        if (res != null) return res;
+        return encodeInlineTop(v);
+    }
+
+
     public static String encodeOptimized(Object v) {
         Opts first = new Opts(true, true);
         String best = encodeWith(v, first);
