@@ -6,6 +6,7 @@ public class OptimizationOptions {
     private final String model;
     private final OptimizationMode mode;
     private final OptimizationObjective objective;
+    private final OptimizationPolicy policy;
     private final boolean lossless;
     private final boolean includeFormatInstructions;
     private final int tokenBudget;
@@ -15,6 +16,7 @@ public class OptimizationOptions {
         this.model = builder.model;
         this.mode = builder.mode;
         this.objective = builder.objective;
+        this.policy = builder.policy;
         this.lossless = builder.lossless;
         this.includeFormatInstructions = builder.includeFormatInstructions;
         this.tokenBudget = builder.tokenBudget;
@@ -28,6 +30,7 @@ public class OptimizationOptions {
     public String model() { return model; }
     public OptimizationMode mode() { return mode; }
     public OptimizationObjective objective() { return objective; }
+    public OptimizationPolicy policy() { return policy; }
     public boolean lossless() { return lossless; }
     public boolean includeFormatInstructions() { return includeFormatInstructions; }
     public int tokenBudget() { return tokenBudget; }
@@ -37,10 +40,16 @@ public class OptimizationOptions {
         private String model = "gpt-4o";
         private OptimizationMode mode = OptimizationMode.AUTO;
         private OptimizationObjective objective = OptimizationObjective.BALANCED;
+        private OptimizationPolicy policy = OptimizationPolicy.ACCURACY_FIRST;
         private boolean lossless = true;
         private boolean includeFormatInstructions = true;
         private int tokenBudget = -1;
         private EncodingType encodingType = EncodingType.O200K_BASE;
+
+        public Builder policy(OptimizationPolicy policy) {
+            this.policy = policy != null ? policy : OptimizationPolicy.ACCURACY_FIRST;
+            return this;
+        }
 
         public Builder model(String model) {
             this.model = model;

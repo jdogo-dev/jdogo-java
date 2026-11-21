@@ -181,15 +181,26 @@ public final class JDogoAI {
             strategyName = "JDOGO_OPTIMIZED";
         } else {
             // Mode is AUTO
-            if (options.objective() == OptimizationObjective.MAX_THROUGHPUT) {
-                // In MAX_THROUGHPUT, prefer standard payload to avoid dictionary analysis overhead
+            int estimatedRowCount = 0;
+            if (data instanceof Collection<?> c) {
+                estimatedRowCount = c.size();
+            } else if (data instanceof Object[] a) {
+                estimatedRowCount = a.length;
+            }
+
+            boolean accuracyRisk = (options.policy() == OptimizationPolicy.ACCURACY_FIRST && estimatedRowCount > 50 && hasDict)
+                    || options.objective() == OptimizationObjective.ACCURACY_FIRST;
+
+            if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk) {
+                // In MAX_THROUGHPUT or ACCURACY_FIRST (dense table with dictionary risk):
+                // Prefer standard columnar payload to eliminate index-shift errors while keeping ~30% token savings
                 selectedPayload = standardPayload;
                 selectedInstr = standardInstr;
                 selectedRawTokens = standardRawTokens;
                 selectedInstrTokens = standardInstrTokens;
                 strategyName = "JDOGO_STANDARD";
             } else {
-                // MIN_TOKENS or BALANCED: pick candidate with lowest total tokens
+                // MIN_TOKENS, COMPRESSION_FIRST, or small/medium table: pick candidate with lowest total tokens
                 int totalStandard = standardRawTokens + standardInstrTokens;
                 int totalOpt = optRawTokens + optInstrTokens;
                 if (totalOpt <= totalStandard) {
