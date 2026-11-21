@@ -125,8 +125,8 @@ public final class JDogoAI {
         Map<String, OptimizationResult.CandidateMetric> candidateMetrics = new LinkedHashMap<>();
         long startNs = System.nanoTime();
 
-        // Candidate A: JDogo Standard (fast structural schema hoisting)
-        String standardPayload = COMPACT_MAPPER.encode(data);
+        // Candidate A: JDogo Standard (fast structural schema hoisting, no dictionary indirection)
+        String standardPayload = DocCodec.encodeStandard(data);
         long tStandard = System.nanoTime() - startNs;
         int standardRawTokens = ModelTokenizer.countTokensForModel(standardPayload, options.model()).tokenCount();
         String standardInstr = options.includeFormatInstructions() ? JDOGO_INSTRUCTION_CONCISE : "";
