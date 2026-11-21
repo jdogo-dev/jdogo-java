@@ -763,6 +763,9 @@ public final class DocCodec {
         @SuppressWarnings("unchecked")
         public String encode(Object v) {
             if (!(v instanceof List<?> list)) return DocCodec.encode(v);
+            for (Object o : list) {
+                if (!(o instanceof Map<?, ?>)) return DocCodec.encode(v);
+            }
             List<Map<?, ?>> rows = (List<Map<?, ?>>) v;
             int nRows = rows.size();
             int estCapacity = Math.max(128, headerPrefix.length() + nRows * Math.max(24, nFields * 10));
@@ -885,12 +888,15 @@ public final class DocCodec {
 
     public static CompiledSchema compile(Object dataset) {
         if (!(dataset instanceof Collection<?> coll) || coll.isEmpty()) return null;
+        for (Object o : coll) {
+            if (!(o instanceof Map<?, ?>)) return null;
+        }
         List<Map<?, ?>> maps;
-        if (coll instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof Map<?, ?>) {
+        if (coll instanceof List<?> l) {
             maps = (List<Map<?, ?>>) (List<?>) l;
         } else {
             maps = new ArrayList<>(coll.size());
-            for (Object o : coll) if (o instanceof Map<?, ?> m) maps.add(m);
+            for (Object o : coll) maps.add((Map<?, ?>) o);
         }
         KeyShape shape = unionKeyShape(maps);
         if (shape == null || shape.keys.isEmpty() || !shape.uniform) return null;

@@ -90,4 +90,45 @@ public class ContextEngineTest {
         Object resolvedDirective = engine.resolveReference(s, "@use customer/101");
         assertEquals("Alice", resolvedDirective);
     }
+
+    @Test
+    public void testDeepRecursiveDiffAndApplication() {
+        ContextEngine engine = new ContextEngine();
+
+        Map<String, Object> initial = new LinkedHashMap<>();
+        Map<String, Object> addr = new LinkedHashMap<>();
+        addr.put("city", "Berlin");
+        addr.put("zip", "10115");
+        initial.put("id", 101);
+        initial.put("address", addr);
+
+        ContextSnapshot v1 = engine.createSnapshot("t1", "user-101", initial);
+
+        Map<String, Object> updated = new LinkedHashMap<>();
+        Map<String, Object> updatedAddr = new LinkedHashMap<>();
+        updatedAddr.put("city", "Munich"); // modified leaf
+        updatedAddr.put("zip", "10115");   // unchanged leaf
+        updatedAddr.put("country", "DE");  // added leaf
+        updated.put("id", 101);            // unchanged
+        updated.put("address", updatedAddr);
+
+        ContextDelta delta = engine.diff(v1, updated);
+        // Only the modified and added leaf paths should be in the mutations!
+        assertEquals(2, delta.mutations().size());
+        assertTrue(delta.mutations().stream().anyMatch(m -> "address.city".equals(m.path()) && "Munich".equals(m.value())));
+        assertTrue(delta.mutations().stream().anyMatch(m -> "address.country".equals(m.path()) && "DE".equals(m.value())));
+
+        ContextSnapshot v2 = engine.apply(v1, delta);
+        assertEquals(2, v2.getVersion());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> v2Addr = (Map<String, Object>) v2.getState().get("address");
+        assertEquals("Munich", v2Addr.get("city"));
+        assertEquals("10115", v2Addr.get("zip"));
+        assertEquals("DE", v2Addr.get("country"));
+
+        // Verify deep reference resolution
+        assertEquals("Munich", engine.resolveReference(v2, "address.city"));
+        assertEquals("DE", engine.resolveReference(v2, "@use address.country"));
+    }
 }

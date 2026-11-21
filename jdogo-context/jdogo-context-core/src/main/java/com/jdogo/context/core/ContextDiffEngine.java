@@ -14,25 +14,40 @@ public final class ContextDiffEngine {
 
         Map<String, Object> oldState = baseSnapshot.getState();
         List<DeltaMutation> mutations = new ArrayList<>();
+        computeDeepDiff("", oldState, newState, mutations);
+
+        return new ContextDelta(contextId, tenantId, baseVersion, targetVersion, mutations);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void computeDeepDiff(String prefix, Map<String, Object> oldMap, Map<String, Object> newMap, List<DeltaMutation> mutations) {
+        if (oldMap == null) oldMap = Collections.emptyMap();
+        if (newMap == null) newMap = Collections.emptyMap();
 
         // Check modified or added keys
-        for (Map.Entry<String, Object> entry : newState.entrySet()) {
+        for (Map.Entry<String, Object> entry : newMap.entrySet()) {
             String key = entry.getKey();
+            String fullPath = prefix.isEmpty() ? key : prefix + "." + key;
             Object newVal = entry.getValue();
-            if (!oldState.containsKey(key)) {
-                mutations.add(DeltaMutation.add(key, newVal));
-            } else if (!Objects.equals(oldState.get(key), newVal)) {
-                mutations.add(DeltaMutation.set(key, newVal));
+
+            if (!oldMap.containsKey(key)) {
+                mutations.add(DeltaMutation.add(fullPath, newVal));
+            } else {
+                Object oldVal = oldMap.get(key);
+                if (oldVal instanceof Map<?, ?> oldSub && newVal instanceof Map<?, ?> newSub) {
+                    computeDeepDiff(fullPath, (Map<String, Object>) oldSub, (Map<String, Object>) newSub, mutations);
+                } else if (!Objects.equals(oldVal, newVal)) {
+                    mutations.add(DeltaMutation.set(fullPath, newVal));
+                }
             }
         }
 
         // Check removed keys
-        for (String oldKey : oldState.keySet()) {
-            if (!newState.containsKey(oldKey)) {
-                mutations.add(DeltaMutation.remove(oldKey));
+        for (String oldKey : oldMap.keySet()) {
+            if (!newMap.containsKey(oldKey)) {
+                String fullPath = prefix.isEmpty() ? oldKey : prefix + "." + oldKey;
+                mutations.add(DeltaMutation.remove(fullPath));
             }
         }
-
-        return new ContextDelta(contextId, tenantId, baseVersion, targetVersion, mutations);
     }
 }
