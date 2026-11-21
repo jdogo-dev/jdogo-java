@@ -24,5 +24,12 @@ public enum OptimizationObjective {
      * Balanced trade-off: evaluates token savings vs instruction overhead and encoding speed,
      * falling back to compact JSON if net savings are negligible or negative.
      */
-    BALANCED
+    BALANCED,
+
+    /**
+     * Prioritizes LLM comprehension accuracy and eliminates dictionary index-shift risk.
+     * Prefers standard columnar representation over numeric dictionary compression
+     * on large datasets (> 50 rows) to ensure 100% answer accuracy.
+     */
+    ACCURACY_FIRST
 }
