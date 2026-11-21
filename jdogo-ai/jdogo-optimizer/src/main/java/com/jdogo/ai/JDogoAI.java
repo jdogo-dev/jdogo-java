@@ -189,8 +189,19 @@ public final class JDogoAI {
 
             AccuracyRiskEstimator.RiskAssessment assessment = AccuracyRiskEstimator.assess(estimatedRowCount, optimizedPayload, options.model());
 
-            boolean accuracyRisk = (options.policy() == OptimizationPolicy.ACCURACY_FIRST && assessment.riskLevel() != AccuracyRiskEstimator.RiskLevel.LOW)
+            boolean isConservativeAccuracyFirst = options.policy() == OptimizationPolicy.ACCURACY_FIRST
                     || options.objective() == OptimizationObjective.ACCURACY_FIRST;
+
+            // In ACCURACY_FIRST:
+            // 1. Any enterprise/multi-row table (>= 20 rows) with dictionary indirection is barred.
+            // 2. Any model with riskLevel != LOW is barred from dictionary indirection.
+            // 3. Any unvalidated/unknown model defaults strictly to JDogo Standard or JSON.
+            // 4. Efficiency Invariant: Never select Optimized if total tokens >= Standard Columnar.
+            boolean accuracyRisk = isConservativeAccuracyFirst && (
+                    assessment.riskLevel() != AccuracyRiskEstimator.RiskLevel.LOW
+                    || estimatedRowCount >= 20
+                    || AccuracyRiskEstimator.isUnvalidatedModel(options.model())
+            );
 
             int totalStandard = standardRawTokens + standardInstrTokens;
             int totalOpt = optRawTokens + optInstrTokens;
@@ -199,15 +210,15 @@ public final class JDogoAI {
             boolean optMoreEfficient = totalOpt < totalStandard;
 
             if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk || !optMoreEfficient) {
-                // In MAX_THROUGHPUT, high comprehension risk, or when dictionary declarations negate token savings:
-                // Prefer standard columnar payload (guarantees direct token comprehension with ~30% token reduction)
+                // In MAX_THROUGHPUT, conservative ACCURACY_FIRST, or when dictionary declarations negate token savings:
+                // Guarantee direct token comprehension via Standard Columnar JDogo (~30-50% token reduction, zero index confusion)
                 selectedPayload = standardPayload;
                 selectedInstr = standardInstr;
                 selectedRawTokens = standardRawTokens;
                 selectedInstrTokens = standardInstrTokens;
                 strategyName = "JDOGO_STANDARD";
             } else {
-                // Safe for compression-first: dictionary yields net token reduction with low comprehension risk
+                // Only allowed when explicitly opted into COMPRESSION_FIRST, or on verified small cohorts with low risk
                 selectedPayload = optimizedPayload;
                 selectedInstr = optInstr;
                 selectedRawTokens = optRawTokens;

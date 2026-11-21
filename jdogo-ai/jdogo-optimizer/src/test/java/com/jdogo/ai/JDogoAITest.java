@@ -67,4 +67,78 @@ public class JDogoAITest {
                 .build());
         assertEquals(FormatMode.COMPACT, forcedCompact.selectedFormat());
     }
+
+    @Test
+    public void testAccuracyFirstSelectionDiagnosis() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        String[] depts = {"Engineering", "Sales", "Marketing", "Finance", "Legal"};
+        String[] roles = {"Developer", "Manager", "Analyst", "Lead", "Director"};
+        for (int i = 1; i <= 100; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", i);
+            m.put("username", "user_" + i);
+            m.put("email", "employee" + i + "@corp.com");
+            m.put("department", depts[i % depts.length]);
+            m.put("role", roles[i % roles.length]);
+            m.put("active", i % 2 == 0);
+            list.add(m);
+        }
+
+        for (String modelId : List.of("google/gemini-2.5-flash", "anthropic/claude-haiku-5.5", "openai/gpt-4o-mini")) {
+            OptimizationResult res = JDogoAI.optimize(list, OptimizationOptions.builder()
+                    .model(modelId)
+                    .policy(OptimizationPolicy.ACCURACY_FIRST)
+                    .build());
+            System.out.printf("MODEL: %s -> %s (Raw: %d, Instr: %d)%n",
+                    modelId, res.explanation(), res.optimizedTokens(), res.instructionOverheadTokens());
+            System.out.println("Payload starts with:\n" + res.rawPayload().substring(0, Math.min(res.rawPayload().length(), 150)));
+        }
+    }
+
+    @Test
+    public void testAutoSelectsStandardAndProducesByteIdenticalPromptForEnterpriseData() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        String[] depts = {"Engineering", "Sales", "Marketing", "Finance", "Legal"};
+        String[] roles = {"Developer", "Manager", "Analyst", "Lead", "Director"};
+        for (int i = 1; i <= 100; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", i);
+            m.put("username", "user_" + i);
+            m.put("email", "employee" + i + "@corp.com");
+            m.put("department", depts[i % depts.length]);
+            m.put("role", roles[i % roles.length]);
+            m.put("active", i % 2 == 0);
+            list.add(m);
+        }
+
+        String question = "Find the user where id is 77. What is their department? Respond with only the department name.";
+        String canonicalStandardPayload = com.jdogo.core.doc.DocCodec.encodeStandard(list);
+        String expectedPrompt = JDogoAI.JDOGO_INSTRUCTION_CONCISE + "\n\n" + question + "\n\nData:\n" + canonicalStandardPayload;
+
+        // Test across both validated commercial models and unvalidated models
+        for (String modelId : List.of("google/gemini-2.5-flash", "anthropic/claude-haiku-5.5", "openai/gpt-4o-mini", "unvalidated-unknown/model-x")) {
+            OptimizationResult res = JDogoAI.optimize(list, OptimizationOptions.builder()
+                    .model(modelId)
+                    .policy(OptimizationPolicy.ACCURACY_FIRST)
+                    .build());
+
+            // 1. Must select standard strategy under ACCURACY_FIRST for >= 20 rows
+            assertTrue(res.explanation().contains("JDOGO_STANDARD"),
+                    "AUTO mode must select JDOGO_STANDARD for 100-row enterprise dataset on model: " + modelId);
+
+            // 2. Raw payload must match canonical DocCodec.encodeStandard byte-for-byte
+            assertEquals(canonicalStandardPayload, res.rawPayload());
+
+            // 3. Prompt formatted by formatPrompt(question) must be byte-for-byte identical to canonical JDogo Standard prompt
+            assertEquals(expectedPrompt, res.formatPrompt(question),
+                    "Formatted prompt must be byte-for-byte character-identical to canonical JDogo Standard prompt for model: " + modelId);
+
+            // 4. Must not contain dictionary or prefix headers
+            String header = res.rawPayload().substring(0, res.rawPayload().indexOf('\n'));
+            assertFalse(header.contains(";"), "Standard payload header must not contain dictionary definitions (';')");
+            assertFalse(header.contains("^"), "Standard payload header must not contain prefix declarations ('^')");
+            assertFalse(header.contains("+"), "Standard payload header must not contain delta declarations ('+')");
+        }
+    }
 }
+
