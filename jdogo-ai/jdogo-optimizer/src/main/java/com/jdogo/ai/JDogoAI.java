@@ -188,34 +188,32 @@ public final class JDogoAI {
                 estimatedRowCount = a.length;
             }
 
-            boolean accuracyRisk = (options.policy() == OptimizationPolicy.ACCURACY_FIRST && estimatedRowCount > 50 && hasDict)
+            AccuracyRiskEstimator.RiskAssessment assessment = AccuracyRiskEstimator.assess(estimatedRowCount, optimizedPayload, options.model());
+
+            boolean accuracyRisk = (options.policy() == OptimizationPolicy.ACCURACY_FIRST && assessment.riskLevel() != AccuracyRiskEstimator.RiskLevel.LOW)
                     || options.objective() == OptimizationObjective.ACCURACY_FIRST;
 
-            if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk) {
-                // In MAX_THROUGHPUT or ACCURACY_FIRST (dense table with dictionary risk):
-                // Prefer standard columnar payload to eliminate index-shift errors while keeping ~30% token savings
+            int totalStandard = standardRawTokens + standardInstrTokens;
+            int totalOpt = optRawTokens + optInstrTokens;
+
+            // Efficiency Invariant: Never select Optimized if total prompt tokens are >= Standard Columnar
+            boolean optMoreEfficient = totalOpt < totalStandard;
+
+            if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk || !optMoreEfficient) {
+                // In MAX_THROUGHPUT, high comprehension risk, or when dictionary declarations negate token savings:
+                // Prefer standard columnar payload (guarantees direct token comprehension with ~30% token reduction)
                 selectedPayload = standardPayload;
                 selectedInstr = standardInstr;
                 selectedRawTokens = standardRawTokens;
                 selectedInstrTokens = standardInstrTokens;
                 strategyName = "JDOGO_STANDARD";
             } else {
-                // MIN_TOKENS, COMPRESSION_FIRST, or small/medium table: pick candidate with lowest total tokens
-                int totalStandard = standardRawTokens + standardInstrTokens;
-                int totalOpt = optRawTokens + optInstrTokens;
-                if (totalOpt <= totalStandard) {
-                    selectedPayload = optimizedPayload;
-                    selectedInstr = optInstr;
-                    selectedRawTokens = optRawTokens;
-                    selectedInstrTokens = optInstrTokens;
-                    strategyName = "JDOGO_OPTIMIZED";
-                } else {
-                    selectedPayload = standardPayload;
-                    selectedInstr = standardInstr;
-                    selectedRawTokens = standardRawTokens;
-                    selectedInstrTokens = standardInstrTokens;
-                    strategyName = "JDOGO_STANDARD";
-                }
+                // Safe for compression-first: dictionary yields net token reduction with low comprehension risk
+                selectedPayload = optimizedPayload;
+                selectedInstr = optInstr;
+                selectedRawTokens = optRawTokens;
+                selectedInstrTokens = optInstrTokens;
+                strategyName = "JDOGO_OPTIMIZED";
             }
 
             int netTokens = baseTokens - (selectedRawTokens + selectedInstrTokens);
