@@ -129,8 +129,7 @@ public final class JDogoAI {
         String standardPayload = COMPACT_MAPPER.encode(data);
         long tStandard = System.nanoTime() - startNs;
         int standardRawTokens = ModelTokenizer.countTokensForModel(standardPayload, options.model()).tokenCount();
-        String standardInstr = options.includeFormatInstructions() ?
-                (options.objective() == OptimizationObjective.MIN_TOKENS ? JDOGO_INSTRUCTION_CONCISE : JDOGO_INSTRUCTION) : "";
+        String standardInstr = options.includeFormatInstructions() ? JDOGO_INSTRUCTION_CONCISE : "";
         int standardInstrTokens = standardInstr.isEmpty() ? 0 :
                 ModelTokenizer.countTokensForModel(standardInstr, options.model()).tokenCount();
         candidateMetrics.put("JDOGO_STANDARD", new OptimizationResult.CandidateMetric(
@@ -248,7 +247,9 @@ public final class JDogoAI {
                 jsonTokenRes.method(),
                 totalLatencyNs,
                 explanation,
-                candidateMetrics
+                candidateMetrics,
+                selectedInstr,
+                selectedPayload
         );
     }
 
@@ -266,7 +267,9 @@ public final class JDogoAI {
                 tokenRes.method(),
                 0L,
                 reason,
-                Map.of("JSON", new OptimizationResult.CandidateMetric("JSON", tokens, 0, tokens, bytes, 0L))
+                Map.of("JSON", new OptimizationResult.CandidateMetric("JSON", tokens, 0, tokens, bytes, 0L)),
+                "",
+                json
         );
     }
 }
