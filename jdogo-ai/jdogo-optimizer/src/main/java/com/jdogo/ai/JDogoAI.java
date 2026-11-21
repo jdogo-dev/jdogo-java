@@ -185,6 +185,14 @@ public final class JDogoAI {
                 estimatedRowCount = c.size();
             } else if (data instanceof Object[] a) {
                 estimatedRowCount = a.length;
+            } else if (data instanceof Map<?, ?> m) {
+                if (m.size() == 1 && m.values().iterator().next() instanceof Map<?, ?> innerMap) {
+                    estimatedRowCount = innerMap.size();
+                } else if (m.size() == 1 && m.values().iterator().next() instanceof Collection<?> innerColl) {
+                    estimatedRowCount = innerColl.size();
+                } else {
+                    estimatedRowCount = m.size();
+                }
             }
 
             AccuracyRiskEstimator.RiskAssessment assessment = AccuracyRiskEstimator.assess(estimatedRowCount, optimizedPayload, options.model());
