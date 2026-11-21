@@ -5,6 +5,8 @@ import com.jdogo.ai.tokenizer.EncodingType;
 public class OptimizationOptions {
     private final String model;
     private final OptimizationMode mode;
+    private final OptimizationObjective objective;
+    private final boolean lossless;
     private final boolean includeFormatInstructions;
     private final int tokenBudget;
     private final EncodingType encodingType;
@@ -12,6 +14,8 @@ public class OptimizationOptions {
     private OptimizationOptions(Builder builder) {
         this.model = builder.model;
         this.mode = builder.mode;
+        this.objective = builder.objective;
+        this.lossless = builder.lossless;
         this.includeFormatInstructions = builder.includeFormatInstructions;
         this.tokenBudget = builder.tokenBudget;
         this.encodingType = builder.encodingType;
@@ -23,6 +27,8 @@ public class OptimizationOptions {
 
     public String model() { return model; }
     public OptimizationMode mode() { return mode; }
+    public OptimizationObjective objective() { return objective; }
+    public boolean lossless() { return lossless; }
     public boolean includeFormatInstructions() { return includeFormatInstructions; }
     public int tokenBudget() { return tokenBudget; }
     public EncodingType encodingType() { return encodingType; }
@@ -30,6 +36,8 @@ public class OptimizationOptions {
     public static final class Builder {
         private String model = "gpt-4o";
         private OptimizationMode mode = OptimizationMode.AUTO;
+        private OptimizationObjective objective = OptimizationObjective.BALANCED;
+        private boolean lossless = true;
         private boolean includeFormatInstructions = true;
         private int tokenBudget = -1;
         private EncodingType encodingType = EncodingType.O200K_BASE;
@@ -41,6 +49,16 @@ public class OptimizationOptions {
 
         public Builder mode(OptimizationMode mode) {
             this.mode = mode != null ? mode : OptimizationMode.AUTO;
+            return this;
+        }
+
+        public Builder objective(OptimizationObjective objective) {
+            this.objective = objective != null ? objective : OptimizationObjective.BALANCED;
+            return this;
+        }
+
+        public Builder lossless(boolean lossless) {
+            this.lossless = lossless;
             return this;
         }
 

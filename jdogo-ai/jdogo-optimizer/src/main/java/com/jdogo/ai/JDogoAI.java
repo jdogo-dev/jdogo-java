@@ -5,23 +5,35 @@ import com.jdogo.ai.tokenizer.TokenCountResult;
 import com.jdogo.api.FormatMode;
 import com.jdogo.api.JDogoConfig;
 import com.jdogo.api.JDogoMapper;
+import com.jdogo.core.doc.DocCodec;
 import com.jdogo.core.mapper.JDogoCoreMapper;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
+import java.util.*;
 
+/**
+ * Unified public entry point for adaptive AI serialization and token minimization.
+ */
 public final class JDogoAI {
 
+    /** Concise, token-efficient instruction template for standard JDogo tables (~14 tokens). */
+    public static final String JDOGO_INSTRUCTION_CONCISE =
+            "JDogo: '@' header, rows newline-separated, '~' null.";
+
+    /** Concise instruction template for JDogo tables with dictionary encoding (~20 tokens). */
+    public static final String JDOGO_INSTRUCTION_DICT =
+            "JDogo: '@' header (dictionary '@v1;v2' indexed 0,1..), rows newline-separated, '~' null.";
+
+    /** Legacy descriptive instruction for backward compatibility. */
     public static final String JDOGO_INSTRUCTION =
             "The following data is formatted in JDogo (compact tabular format): '@' specifies column headers, " +
-            "rows are pipe-separated '|', and '~' represents null.";
+            "rows are newline-separated, and '~' represents null.";
 
     public static final String TOON_INSTRUCTION =
             "The following data is formatted in TOON format.";
 
     private static final JDogoMapper JSON_MAPPER = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.JSON).build());
     private static final JDogoMapper COMPACT_MAPPER = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.COMPACT).build());
-    private static final JDogoMapper TYPED_MAPPER = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.TYPED).build());
 
     private JDogoAI() {}
 
@@ -34,7 +46,7 @@ public final class JDogoAI {
             options = OptimizationOptions.builder().build();
         }
 
-        // 1. Compact JSON baseline (production compact JSON)
+        // 1. Compact JSON baseline (production compact minified JSON)
         String jsonPayload = JSON_MAPPER.encode(data);
         byte[] jsonBytes = jsonPayload.getBytes(StandardCharsets.UTF_8);
         TokenCountResult jsonTokenRes = ModelTokenizer.countTokensForModel(jsonPayload, options.model());
@@ -58,7 +70,7 @@ public final class JDogoAI {
             );
         }
 
-        // 2. Evaluate forced modes
+        // 2. Forced JSON mode
         if (options.mode() == OptimizationMode.FORCE_JSON) {
             return new OptimizationResult(
                     FormatMode.JSON,
@@ -76,68 +88,158 @@ public final class JDogoAI {
             );
         }
 
-        long startNs = System.nanoTime();
-        String candidatePayload;
-        FormatMode candidateFormat;
-        String instructionText = "";
-
+        // 3. Forced TOON mode
         if (options.mode() == OptimizationMode.FORCE_TOON) {
             try {
+                long t0 = System.nanoTime();
                 JDogoMapper toonMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.TOON).build());
-                candidatePayload = toonMapper.encode(data);
-                candidateFormat = FormatMode.TOON;
-                instructionText = options.includeFormatInstructions() ? TOON_INSTRUCTION : "";
+                String toonPayload = toonMapper.encode(data);
+                long latencyNs = System.nanoTime() - t0;
+                String instr = options.includeFormatInstructions() ? TOON_INSTRUCTION : "";
+                int instrTokens = instr.isEmpty() ? 0 : ModelTokenizer.countTokensForModel(instr, options.model()).tokenCount();
+                int rawTokens = ModelTokenizer.countTokensForModel(toonPayload, options.model()).tokenCount();
+                int netTokens = baseTokens - (rawTokens + instrTokens);
+                double netSavingsPct = baseTokens > 0 ? (netTokens / (double) baseTokens) * 100.0 : 0.0;
+                String finalPayload = instr.isEmpty() ? toonPayload : instr + "\n\n" + toonPayload;
+
+                return new OptimizationResult(
+                        FormatMode.TOON,
+                        finalPayload,
+                        baseBytes,
+                        finalPayload.getBytes(StandardCharsets.UTF_8).length,
+                        baseTokens,
+                        rawTokens,
+                        instrTokens,
+                        netTokens,
+                        netSavingsPct,
+                        jsonTokenRes.method(),
+                        latencyNs,
+                        "Forced TOON format"
+                );
             } catch (Exception e) {
                 return fallbackJson(jsonPayload, baseTokens, baseBytes, jsonTokenRes, "TOON encoding failed: " + e.getMessage());
             }
-        } else {
-            // Default JDogo candidate: COMPACT
-            candidatePayload = COMPACT_MAPPER.encode(data);
-            candidateFormat = FormatMode.COMPACT;
-            instructionText = options.includeFormatInstructions() ? JDOGO_INSTRUCTION : "";
         }
 
-        long latencyNs = System.nanoTime() - startNs;
-        byte[] candidateBytes = candidatePayload.getBytes(StandardCharsets.UTF_8);
-        TokenCountResult candidateTokenRes = ModelTokenizer.countTokensForModel(candidatePayload, options.model());
-        int candidateTokens = candidateTokenRes.tokenCount();
+        // 4. Candidate Evaluation for JDogo
+        Map<String, OptimizationResult.CandidateMetric> candidateMetrics = new LinkedHashMap<>();
+        long startNs = System.nanoTime();
 
-        int instructionTokens = instructionText.isEmpty() ? 0 :
-                ModelTokenizer.countTokensForModel(instructionText, options.model()).tokenCount();
+        // Candidate A: JDogo Standard (fast structural schema hoisting)
+        String standardPayload = COMPACT_MAPPER.encode(data);
+        long tStandard = System.nanoTime() - startNs;
+        int standardRawTokens = ModelTokenizer.countTokensForModel(standardPayload, options.model()).tokenCount();
+        String standardInstr = options.includeFormatInstructions() ?
+                (options.objective() == OptimizationObjective.MIN_TOKENS ? JDOGO_INSTRUCTION_CONCISE : JDOGO_INSTRUCTION) : "";
+        int standardInstrTokens = standardInstr.isEmpty() ? 0 :
+                ModelTokenizer.countTokensForModel(standardInstr, options.model()).tokenCount();
+        candidateMetrics.put("JDOGO_STANDARD", new OptimizationResult.CandidateMetric(
+                "JDOGO_STANDARD", standardRawTokens, standardInstrTokens,
+                standardRawTokens + standardInstrTokens,
+                standardPayload.getBytes(StandardCharsets.UTF_8).length, tStandard
+        ));
 
-        int netSavings = baseTokens - (candidateTokens + instructionTokens);
-        double netSavingsPct = baseTokens > 0 ? (netSavings / (double) baseTokens) * 100.0 : 0.0;
+        // Candidate B: JDogo Optimized (calibrated dictionary, delta, and leaf optimization)
+        long tOptStart = System.nanoTime();
+        String optimizedPayload = DocCodec.encodeOptimized(data);
+        long tOpt = System.nanoTime() - tOptStart;
+        int optRawTokens = ModelTokenizer.countTokensForModel(optimizedPayload, options.model()).tokenCount();
+        boolean hasDict = optimizedPayload.contains("@") && optimizedPayload.indexOf('\n') > 0
+                && optimizedPayload.substring(0, optimizedPayload.indexOf('\n')).indexOf('@', 1) > 0;
+        String optInstr = options.includeFormatInstructions() ?
+                (hasDict ? JDOGO_INSTRUCTION_DICT : JDOGO_INSTRUCTION_CONCISE) : "";
+        int optInstrTokens = optInstr.isEmpty() ? 0 :
+                ModelTokenizer.countTokensForModel(optInstr, options.model()).tokenCount();
+        candidateMetrics.put("JDOGO_OPTIMIZED", new OptimizationResult.CandidateMetric(
+                "JDOGO_OPTIMIZED", optRawTokens, optInstrTokens,
+                optRawTokens + optInstrTokens,
+                optimizedPayload.getBytes(StandardCharsets.UTF_8).length, tOpt
+        ));
 
-        // Auto selection logic
-        if (options.mode() == OptimizationMode.AUTO) {
-            // If net tokens not saved (or savings < 2% and bytes not saved), fallback to JSON
-            if (netSavings <= 0) {
+        long totalLatencyNs = System.nanoTime() - startNs;
+
+        // Selection Logic based on Mode & Objective
+        String selectedPayload;
+        String selectedInstr;
+        int selectedRawTokens;
+        int selectedInstrTokens;
+        FormatMode selectedFormat = FormatMode.COMPACT;
+        String strategyName;
+
+        if (options.mode() == OptimizationMode.FORCE_JDOGO_STANDARD) {
+            selectedPayload = standardPayload;
+            selectedInstr = standardInstr;
+            selectedRawTokens = standardRawTokens;
+            selectedInstrTokens = standardInstrTokens;
+            strategyName = "JDOGO_STANDARD";
+        } else if (options.mode() == OptimizationMode.FORCE_JDOGO || options.mode() == OptimizationMode.FORCE_JDOGO_DICTIONARY
+                || options.mode() == OptimizationMode.FORCE_JDOGO_NUMERIC) {
+            selectedPayload = optimizedPayload;
+            selectedInstr = optInstr;
+            selectedRawTokens = optRawTokens;
+            selectedInstrTokens = optInstrTokens;
+            strategyName = "JDOGO_OPTIMIZED";
+        } else {
+            // Mode is AUTO
+            if (options.objective() == OptimizationObjective.MAX_THROUGHPUT) {
+                // In MAX_THROUGHPUT, prefer standard payload to avoid dictionary analysis overhead
+                selectedPayload = standardPayload;
+                selectedInstr = standardInstr;
+                selectedRawTokens = standardRawTokens;
+                selectedInstrTokens = standardInstrTokens;
+                strategyName = "JDOGO_STANDARD";
+            } else {
+                // MIN_TOKENS or BALANCED: pick candidate with lowest total tokens
+                int totalStandard = standardRawTokens + standardInstrTokens;
+                int totalOpt = optRawTokens + optInstrTokens;
+                if (totalOpt <= totalStandard) {
+                    selectedPayload = optimizedPayload;
+                    selectedInstr = optInstr;
+                    selectedRawTokens = optRawTokens;
+                    selectedInstrTokens = optInstrTokens;
+                    strategyName = "JDOGO_OPTIMIZED";
+                } else {
+                    selectedPayload = standardPayload;
+                    selectedInstr = standardInstr;
+                    selectedRawTokens = standardRawTokens;
+                    selectedInstrTokens = standardInstrTokens;
+                    strategyName = "JDOGO_STANDARD";
+                }
+            }
+
+            int netTokens = baseTokens - (selectedRawTokens + selectedInstrTokens);
+            // Automatic fallback to JSON if net savings are negative
+            if (netTokens <= 0) {
                 return fallbackJson(jsonPayload, baseTokens, baseBytes, jsonTokenRes,
-                        String.format(Locale.US, "Auto selected JSON: format instructions overhead (%d tokens) negated payload token savings (%d vs %d)",
-                                instructionTokens, candidateTokens, baseTokens));
+                        String.format(Locale.US, "Auto selected JSON: format instructions overhead (%d tokens) negated payload token savings (%d vs %d JSON)",
+                                selectedInstrTokens, selectedRawTokens, baseTokens));
             }
         }
 
-        String finalPayload = instructionText.isEmpty() ? candidatePayload :
-                instructionText + "\n\n" + candidatePayload;
+        int netSavings = baseTokens - (selectedRawTokens + selectedInstrTokens);
+        double netSavingsPct = baseTokens > 0 ? (netSavings / (double) baseTokens) * 100.0 : 0.0;
+
+        String finalPayload = selectedInstr.isEmpty() ? selectedPayload :
+                selectedInstr + "\n\n" + selectedPayload;
 
         String explanation = String.format(Locale.US,
-                "Selected %s: %d tokens + %d instruction tokens vs %d JSON tokens (%+.1f%% net savings)",
-                candidateFormat, candidateTokens, instructionTokens, baseTokens, netSavingsPct);
+                "Selected %s (%s): %d tokens + %d instruction tokens vs %d JSON tokens (%+.1f%% net savings)",
+                selectedFormat, strategyName, selectedRawTokens, selectedInstrTokens, baseTokens, netSavingsPct);
 
         return new OptimizationResult(
-                candidateFormat,
+                selectedFormat,
                 finalPayload,
                 baseBytes,
-                candidateBytes.length + instructionText.getBytes(StandardCharsets.UTF_8).length,
+                finalPayload.getBytes(StandardCharsets.UTF_8).length,
                 baseTokens,
-                candidateTokens,
-                instructionTokens,
+                selectedRawTokens,
+                selectedInstrTokens,
                 netSavings,
                 netSavingsPct,
-                candidateTokenRes.method(),
-                latencyNs,
-                explanation
+                jsonTokenRes.method(),
+                totalLatencyNs,
+                explanation,
+                candidateMetrics
         );
     }
 
@@ -154,7 +256,8 @@ public final class JDogoAI {
                 0.0,
                 tokenRes.method(),
                 0L,
-                reason
+                reason,
+                Map.of("JSON", new OptimizationResult.CandidateMetric("JSON", tokens, 0, tokens, bytes, 0L))
         );
     }
 }

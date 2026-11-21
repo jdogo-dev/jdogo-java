@@ -37,27 +37,26 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         this(new OutputStreamWriter(out, StandardCharsets.UTF_8), autoFlush);
     }
 
-    public synchronized JDogoStreamWriter writeHeader(String... names) throws IOException {
+    public JDogoStreamWriter writeHeader(String... names) throws IOException {
         return writeHeader(Arrays.asList(names));
     }
 
-    public synchronized JDogoStreamWriter writeHeader(List<String> names) throws IOException {
+    public JDogoStreamWriter writeHeader(List<String> names) throws IOException {
         if (headerWritten) throw new IllegalStateException("Header has already been written");
         this.fieldNames = new ArrayList<>(names);
         this.prevVals = new Object[names.size()];
 
-        StringBuilder sb = new StringBuilder("@");
+        out.write('@');
         for (int i = 0; i < names.size(); i++) {
-            if (i > 0) sb.append(',');
-            sb.append(names.get(i));
+            if (i > 0) out.write(',');
+            out.write(names.get(i));
         }
-        out.write(sb.toString());
         headerWritten = true;
         if (autoFlush) out.flush();
         return this;
     }
 
-    public synchronized JDogoStreamWriter writeHeader(DocCodec.CompiledSchema schema) throws IOException {
+    public JDogoStreamWriter writeHeader(DocCodec.CompiledSchema schema) throws IOException {
         if (headerWritten) throw new IllegalStateException("Header has already been written");
         out.write(schema.getHeader());
         headerWritten = true;
@@ -65,7 +64,7 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         return this;
     }
 
-    public synchronized JDogoStreamWriter writeRow(Map<String, ?> row) throws IOException {
+    public JDogoStreamWriter writeRow(Map<String, ?> row) throws IOException {
         if (!headerWritten) {
             writeHeader(new ArrayList<>(row.keySet()));
         }
@@ -87,7 +86,7 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         return this;
     }
 
-    public synchronized JDogoStreamWriter writeRow(Object... values) throws IOException {
+    public JDogoStreamWriter writeRow(Object... values) throws IOException {
         if (!headerWritten) {
             throw new IllegalStateException("writeHeader must be called before writeRow(values...)");
         }
@@ -118,11 +117,26 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         }
 
         if (v instanceof String s) {
-            out.write(formatString(s));
+            writeDirectString(out, s);
+        } else if (v instanceof Integer i) {
+            writeInt(out, i.intValue());
+        } else if (v instanceof Long l) {
+            writeLong(out, l.longValue());
+        } else if (v instanceof Double d) {
+            double val = d;
+            if (val == Math.rint(val) && Math.abs(val) < 1e15) {
+                writeLong(out, (long) val);
+            } else {
+                out.write(d.toString());
+            }
         } else if (v instanceof Boolean b) {
             out.write(b ? "true" : "false");
-        } else if (v instanceof Number n) {
-            out.write(n.toString());
+        } else if (v instanceof Float f) {
+            out.write(f.toString());
+        } else if (v instanceof Short s) {
+            writeInt(out, s.intValue());
+        } else if (v instanceof Byte b) {
+            writeInt(out, b.intValue());
         } else {
             out.write(DocCodec.encode(v));
         }
@@ -142,10 +156,14 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         return false;
     }
 
-    private static String formatString(String s) {
-        if (s.isEmpty()) return "\"\"";
+    private static void writeDirectString(Writer out, String s) throws IOException {
+        if (s.isEmpty()) {
+            out.write("\"\"");
+            return;
+        }
+        int len = s.length();
         boolean needsQuote = false;
-        for (int i = 0; i < s.length(); i++) {
+        for (int i = 0; i < len; i++) {
             char c = s.charAt(i);
             if (c < 0x20 || c == ',' || c == '[' || c == ']' || c == '{' || c == '}' || c == '"' || c == '\\' || c == ';') {
                 needsQuote = true;
@@ -155,22 +173,67 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         if (!needsQuote && (s.equals("~") || s.equals("^") || s.equals("true") || s.equals("false") || s.equals("null"))) {
             needsQuote = true;
         }
-        if (needsQuote) {
-            StringBuilder sb = new StringBuilder(s.length() + 8);
-            sb.append('"');
-            for (int i = 0; i < s.length(); i++) {
-                char c = s.charAt(i);
-                if (c == '"') sb.append("\\\"");
-                else if (c == '\\') sb.append("\\\\");
-                else if (c == '\n') sb.append("\\n");
-                else if (c == '\r') sb.append("\\r");
-                else if (c == '\t') sb.append("\\t");
-                else sb.append(c);
-            }
-            sb.append('"');
-            return sb.toString();
+        if (!needsQuote) {
+            out.write(s);
+            return;
         }
-        return s;
+        out.write('"');
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c == '"') out.write("\\\"");
+            else if (c == '\\') out.write("\\\\");
+            else if (c == '\n') out.write("\\n");
+            else if (c == '\r') out.write("\\r");
+            else if (c == '\t') out.write("\\t");
+            else out.write(c);
+        }
+        out.write('"');
+    }
+
+    private static final char[] DIGITS = "0123456789".toCharArray();
+
+    private static void writeInt(Writer out, int v) throws IOException {
+        if (v == Integer.MIN_VALUE) {
+            out.write("-2147483648");
+            return;
+        }
+        if (v < 0) {
+            out.write('-');
+            v = -v;
+        }
+        if (v < 10) {
+            out.write(DIGITS[v]);
+            return;
+        }
+        char[] buf = new char[11];
+        int charPos = 11;
+        while (v > 0) {
+            buf[--charPos] = DIGITS[v % 10];
+            v /= 10;
+        }
+        out.write(buf, charPos, 11 - charPos);
+    }
+
+    private static void writeLong(Writer out, long v) throws IOException {
+        if (v == Long.MIN_VALUE) {
+            out.write("-9223372036854775808");
+            return;
+        }
+        if (v < 0) {
+            out.write('-');
+            v = -v;
+        }
+        if (v < 10) {
+            out.write(DIGITS[(int) v]);
+            return;
+        }
+        char[] buf = new char[20];
+        int charPos = 20;
+        while (v > 0) {
+            buf[--charPos] = DIGITS[(int) (v % 10)];
+            v /= 10;
+        }
+        out.write(buf, charPos, 20 - charPos);
     }
 
     public long getRowCount() {
