@@ -25,7 +25,7 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
     }
 
     public JDogoStreamWriter(Writer out, boolean autoFlush) {
-        this.out = out;
+        this.out = (out instanceof BufferedWriter bw) ? bw : new BufferedWriter(out, 16384);
         this.autoFlush = autoFlush;
     }
 

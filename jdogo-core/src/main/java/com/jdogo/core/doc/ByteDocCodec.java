@@ -21,6 +21,21 @@ public final class ByteDocCodec {
      */
     public static void encode(Object value, OutputStream out) throws IOException {
         if (out == null) throw new IllegalArgumentException("out must not be null");
+        if (value == null) {
+            out.write('~');
+            return;
+        }
+        if (value instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?>) {
+            java.io.BufferedWriter bw = new java.io.BufferedWriter(new java.io.OutputStreamWriter(out, StandardCharsets.UTF_8), 16384);
+            JDogoStreamWriter writer = new JDogoStreamWriter(bw, false);
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> row) {
+                    writer.writeRow((Map<String, ?>) row);
+                }
+            }
+            writer.flush();
+            return;
+        }
         String text = DocCodec.encode(value);
         if (text != null) {
             writeStringToStream(text, out);
@@ -82,14 +97,42 @@ public final class ByteDocCodec {
     }
 
     /**
+     * Streams tabular records row-by-row as parsed Maps with bounded heap allocations.
+     */
+    public static java.util.stream.Stream<Map<String, Object>> streamRecords(InputStream in) {
+        if (in == null) return java.util.stream.Stream.empty();
+        return new JDogoStreamReader(in).stream();
+    }
+
+    /**
      * Deserializes a JDogo document directly from an InputStream reading UTF-8 bytes.
      */
     public static Object decode(InputStream in) throws IOException {
         if (in == null) return null;
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(1024, in.available()));
+        java.io.PushbackInputStream pin = new java.io.PushbackInputStream(in, 4);
+        int first = pin.read();
+        if (first == -1) return null;
+        pin.unread(first);
+
+        if (first == '@') {
+            byte[] probe = new byte[3];
+            int n = pin.read(probe);
+            pin.unread(probe, 0, n);
+            if (!(n >= 3 && probe[0] == '@' && probe[1] == '[' && probe[2] == ']')) {
+                // Tabular stream: decode rows incrementally without single giant byte[] buffer
+                JDogoStreamReader reader = new JDogoStreamReader(pin);
+                List<Map<String, Object>> rows = new java.util.ArrayList<>();
+                while (reader.hasNext()) {
+                    rows.add(reader.next());
+                }
+                return rows;
+            }
+        }
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(1024, pin.available()));
         byte[] buffer = new byte[8192];
         int read;
-        while ((read = in.read(buffer)) != -1) {
+        while ((read = pin.read(buffer)) != -1) {
             baos.write(buffer, 0, read);
         }
         return decode(baos.toByteArray());

@@ -48,4 +48,16 @@ public class ByteDocCodecTest {
         Object decoded = DocCodec.decode(bytes);
         assertThat(decoded).isEqualTo(Map.of("hello", "world"));
     }
+
+    @Test
+    public void testStreamRecords() throws IOException {
+        String payload = "@id,name,score\n1,Alice,95.5\n2,Bob,88.0\n3,Charlie,92.0\n";
+        ByteArrayInputStream in = new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8));
+        List<Map<String, Object>> records = ByteDocCodec.streamRecords(in).toList();
+
+        assertThat(records).hasSize(3);
+        assertThat(records.get(0).get("name")).isEqualTo("Alice");
+        assertThat(records.get(1).get("name")).isEqualTo("Bob");
+        assertThat(records.get(2).get("name")).isEqualTo("Charlie");
+    }
 }
