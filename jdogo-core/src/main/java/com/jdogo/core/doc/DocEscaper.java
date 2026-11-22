@@ -31,7 +31,7 @@ public final class DocEscaper {
         UNSAFE_WRAP['('] = true;
         UNSAFE_WRAP[')'] = true;
 
-        for (char c : new char[]{',', '[', ']', '{', '}', '(', ')', '\"', '\\', ';', '=', ':', '@', '?', '+', '^'}) {
+        for (char c : new char[]{',', '[', ']', '{', '}', '(', ')', '\"', '\\', ';', '=', ':', '@', '?', '+', '^', '$'}) {
             UNSAFE_KEY[c] = true;
         }
 
@@ -52,7 +52,7 @@ public final class DocEscaper {
         if (n == 0) return true;
         for (int i = 0; i < n; i++) {
             char ch = s.charAt(i);
-            if (unsafeChar(ch, inWrap) || (prefix && ch == '+')) return true;
+            if (unsafeChar(ch, inWrap) || (prefix && (ch == '+' || ch == '$' || ch == '^'))) return true;
         }
         return false;
     }

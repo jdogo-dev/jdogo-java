@@ -153,6 +153,7 @@ public final class DocCodec {
         List<String> dict;
         Map<String, Integer> dictIndex;
         String prefix;
+        String suffix;
         boolean delta;
         long prev;
         Object prevVal;
@@ -167,16 +168,26 @@ public final class DocCodec {
         final boolean nest;
         final boolean opt;
         final boolean rleRepeat;
+        final boolean allowDict;
+        final boolean allowDelta;
+        final boolean allowAffine;
         boolean sawNested;
 
         Opts(boolean nest, boolean opt) {
-            this(nest, opt, true);
+            this(nest, opt, true, true, true, true);
         }
 
         Opts(boolean nest, boolean opt, boolean rleRepeat) {
+            this(nest, opt, rleRepeat, opt, opt, opt);
+        }
+
+        Opts(boolean nest, boolean opt, boolean rleRepeat, boolean allowDict, boolean allowDelta, boolean allowAffine) {
             this.nest = nest;
             this.opt = opt;
             this.rleRepeat = rleRepeat;
+            this.allowDict = allowDict;
+            this.allowDelta = allowDelta;
+            this.allowAffine = allowAffine;
         }
 
         boolean nest() { return nest; }
@@ -206,7 +217,18 @@ public final class DocCodec {
      * WITHOUT value-level transforms (no dictionary, no deltas, no prefix hoisting, no ditto marks).
      */
     public static String encodeStandard(Object v) {
-        String res = encodeWith(v, new Opts(false, false, false));
+        String res = encodeWith(v, new Opts(false, false, false, false, false, false));
+        if (res != null) return res;
+        return encodeInlineTop(v);
+    }
+
+    /**
+     * Legible enterprise JDogo encoding: schema-hoisted tabular representation with
+     * boundary-snapped prefix and suffix hoisting and constant column hoisting,
+     * but strictly WITHOUT dictionary indirection, deltas, or ditto marks.
+     */
+    public static String encodeLegible(Object v) {
+        String res = encodeWith(v, new Opts(false, true, false, false, false, true));
         if (res != null) return res;
         return encodeInlineTop(v);
     }
@@ -745,6 +767,7 @@ public final class DocCodec {
                 }
             } else if (f.kind == PREFIX && sampleRows < nMaps) {
                 String pfx = f.prefix;
+                String sfx = f.suffix;
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
@@ -752,19 +775,22 @@ public final class DocCodec {
                     if (!(v instanceof String s)) {
                         f.kind = ANY;
                         f.prefix = null;
+                        f.suffix = null;
                         break;
                     }
-                    while (!s.startsWith(pfx)) {
-                        pfx = pfx.substring(0, pfx.length() - 1);
-                        if (pfx.length() < 3) {
-                            f.kind = ANY;
-                            f.prefix = null;
-                            break;
-                        }
+                    if (pfx != null && !s.startsWith(pfx)) {
+                        f.kind = ANY;
+                        f.prefix = null;
+                        f.suffix = null;
+                        break;
                     }
-                    if (f.prefix == null) break;
+                    if (sfx != null && !s.endsWith(sfx)) {
+                        f.kind = ANY;
+                        f.prefix = null;
+                        f.suffix = null;
+                        break;
+                    }
                 }
-                if (f.prefix != null) f.prefix = pfx;
             } else if (f.kind == DELTA && sampleRows < nMaps) {
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
@@ -854,6 +880,16 @@ public final class DocCodec {
 
         public boolean hasPrefix() {
             return hasKind(fields, PREFIX);
+        }
+
+        public boolean hasSuffix() {
+            for (Field f : fields) {
+                if (f.suffix != null && !f.suffix.isEmpty()) return true;
+                if (f.sub != null) {
+                    for (Field sf : f.sub) if (sf.suffix != null && !sf.suffix.isEmpty()) return true;
+                }
+            }
+            return false;
         }
 
         public boolean hasDelta() {
@@ -1001,7 +1037,7 @@ public final class DocCodec {
         if (!complex && o.nest()) {
             Field f = new Field(name);
             if (o.opt() && !hasAbsent && vals.size() >= 2) {
-                optimizeLeaf(f, vals);
+                optimizeLeaf(f, vals, o);
             }
             return f;
         }
@@ -1056,13 +1092,75 @@ public final class DocCodec {
             }
         }
         Field f = new Field(name);
-        if (o.opt() && !hasAbsent && present.size() >= 2) optimizeLeaf(f, present);
+        if (o.opt() && !hasAbsent && present.size() >= 2) optimizeLeaf(f, present, o);
         return f;
     }
 
-    // ---- leaf optimisation: const / delta / dictionary / prefix
+    // ---- leaf optimisation: const / delta / dictionary / prefix / suffix
 
-    private static void optimizeLeaf(Field f, List<Object> vals) {
+    private static final String BOUNDARY_SEPARATORS = "_-:/.@#";
+
+    public static String snapPrefix(List<?> vals) {
+        if (vals.isEmpty() || !(vals.get(0) instanceof String first)) return "";
+        String lcp = first;
+        for (int i = 1; i < vals.size(); i++) {
+            if (!(vals.get(i) instanceof String s)) return "";
+            int k = 0, m = Math.min(lcp.length(), s.length());
+            while (k < m && lcp.charAt(k) == s.charAt(k)) k++;
+            if (k == 0) return "";
+            if (k < lcp.length()) lcp = lcp.substring(0, k);
+        }
+        int best = 0;
+        int len = lcp.length();
+        for (int i = 0; i < len; i++) {
+            char c = lcp.charAt(i);
+            if (BOUNDARY_SEPARATORS.indexOf(c) >= 0) {
+                best = i + 1;
+            } else if (Character.isLetter(c) && i + 1 <= len) {
+                boolean allNextDigit = true;
+                for (Object v : vals) {
+                    String s = (String) v;
+                    if (s.length() <= i + 1 || !Character.isDigit(s.charAt(i + 1))) {
+                        allNextDigit = false;
+                        break;
+                    }
+                }
+                if (allNextDigit) {
+                    best = i + 1;
+                }
+            }
+        }
+        if (best > 0 && Character.isHighSurrogate(lcp.charAt(best - 1))) best--;
+        return lcp.substring(0, best);
+    }
+
+    public static String snapSuffix(List<?> vals, int pfxLen) {
+        if (vals.isEmpty() || !(vals.get(0) instanceof String first)) return "";
+        if (first.length() <= pfxLen) return "";
+        String s0 = first.substring(pfxLen);
+        int maxK = s0.length();
+        for (int i = 1; i < vals.size(); i++) {
+            if (!(vals.get(i) instanceof String s)) return "";
+            if (s.length() <= pfxLen) return "";
+            String cur = s.substring(pfxLen);
+            int k = 0;
+            int m = Math.min(maxK, cur.length());
+            while (k < m && s0.charAt(s0.length() - 1 - k) == cur.charAt(cur.length() - 1 - k)) {
+                k++;
+            }
+            maxK = k;
+            if (maxK == 0) return "";
+        }
+        String commonSuffix = s0.substring(s0.length() - maxK);
+        for (int i = 0; i < commonSuffix.length(); i++) {
+            if (BOUNDARY_SEPARATORS.indexOf(commonSuffix.charAt(i)) >= 0) {
+                return commonSuffix.substring(i);
+            }
+        }
+        return "";
+    }
+
+    private static void optimizeLeaf(Field f, List<Object> vals, Opts o) {
         Object first = vals.get(0);
         boolean allEq = true;
         for (Object v : vals) if (!Objects.equals(first, v)) { allEq = false; break; }
@@ -1078,6 +1176,7 @@ public final class DocCodec {
             if (!allInt && !allStr) break;
         }
         if (allInt) {
+            if (!o.allowDelta) return;
             long[] d = deltas(vals, 0);
             if (d != null) {
                 int plain = 0, dc = 0;
@@ -1100,28 +1199,17 @@ public final class DocCodec {
             if (distinctSet.size() > 99) break;
         }
 
-        // LCP prefix check (break early if lcp length < 2)
-        String lcp = (String) first;
-        if (lcp.length() >= 2) {
-            for (Object v : vals) {
-                String s = (String) v;
-                int k = 0, m = Math.min(lcp.length(), s.length());
-                while (k < m && lcp.charAt(k) == s.charAt(k)) k++;
-                if (k < 2) { lcp = ""; break; }
-                if (k < lcp.length()) lcp = lcp.substring(0, k);
-            }
-        } else {
-            lcp = "";
-        }
+        String pfx = o.allowAffine ? snapPrefix(vals) : "";
+        String sfx = o.allowAffine ? snapSuffix(vals, pfx.length()) : "";
 
-        boolean canDict = n >= 4 && distinctSet.size() <= 99 && distinctSet.size() * 2 <= n;
-        boolean canPrefix = n >= 3 && lcp.length() >= 2;
+        boolean canDict = o.allowDict && n >= 4 && distinctSet.size() <= 99 && distinctSet.size() * 2 <= n;
+        boolean canPrefix = o.allowAffine && n >= 3 && (pfx.length() >= 2 || sfx.length() >= 2);
         if (!canDict && !canPrefix) return;
 
         double plain = 0;
         for (Object v : vals) plain += tokEstStr((String) v);
 
-        // dictionary: activate if dictionary representation achieves at least 5% net token savings
+        // dictionary / prefix: activate if representation achieves at least 5% net token savings
         double bestCost = plain * 0.95;
         int bestKind = ANY;
         Map<String, Integer> distinct = null;
@@ -1135,23 +1223,25 @@ public final class DocCodec {
         }
         boolean prefixDelta = false;
         if (canPrefix) {
-            if (Character.isHighSurrogate(lcp.charAt(lcp.length() - 1))) lcp = lcp.substring(0, lcp.length() - 1);
-            List<Object> suffixes = new ArrayList<>();
-            boolean ints = true;
-            double pc = tokEst(rawPrefix(lcp)) + 1;
+            List<Object> remaining = new ArrayList<>();
+            boolean ints = sfx.isEmpty();
+            double pc = 0;
+            if (!pfx.isEmpty()) pc += tokEst(rawPrefix(pfx)) + 1;
+            if (!sfx.isEmpty()) pc += tokEst(rawPrefix(sfx)) + 1;
             for (Object v : vals) {
-                String suf = ((String) v).substring(lcp.length());
-                if (!canonicalInt(suf)) ints = false;
-                suffixes.add(suf);
-                pc += tokEstStr(suf);
+                String s = (String) v;
+                String inner = s.substring(pfx.length(), s.length() - sfx.length());
+                if (!canonicalInt(inner)) ints = false;
+                remaining.add(inner);
+                pc += tokEstStr(inner);
             }
             double pd = Double.MAX_VALUE;
-            if (ints) {
+            if (o.allowDelta && ints && !pfx.isEmpty()) {
                 List<Object> longs = new ArrayList<>();
-                for (Object s : suffixes) longs.add(Long.parseLong((String) s));
+                for (Object s : remaining) longs.add(Long.parseLong((String) s));
                 long[] d = deltas(longs, 0);
                 if (d != null) {
-                    pd = tokEst(rawPrefix(lcp)) + 2;
+                    pd = tokEst(rawPrefix(pfx)) + 2;
                     for (long x : d) pd += (digits(x) + 2) / 3;
                 }
             }
@@ -1165,7 +1255,8 @@ public final class DocCodec {
             for (int i = 0; i < f.dict.size(); i++) f.dictIndex.put(f.dict.get(i), i);
         } else if (bestKind == PREFIX) {
             f.kind = PREFIX;
-            f.prefix = lcp;
+            f.prefix = pfx.isEmpty() ? null : pfx;
+            f.suffix = sfx.isEmpty() ? null : sfx;
             f.delta = prefixDelta;
         }
     }
@@ -1278,7 +1369,12 @@ public final class DocCodec {
                     }
                 }
                 case PREFIX -> {
-                    sb.append('^').append(rawPrefix(f.prefix));
+                    if (f.prefix != null && !f.prefix.isEmpty()) {
+                        sb.append('^').append(rawPrefix(f.prefix));
+                    }
+                    if (f.suffix != null && !f.suffix.isEmpty()) {
+                        sb.append('$').append(rawPrefix(f.suffix));
+                    }
                     if (f.delta) sb.append('+');
                 }
                 case DELTA -> sb.append('+');
@@ -1375,7 +1471,18 @@ public final class DocCodec {
         switch (f.kind) {
             case DICT -> sb.append(f.dictIndex.get((String) v));
             case PREFIX -> {
-                String suf = ((String) v).substring(f.prefix.length());
+                if (v == null) {
+                    sb.append('~');
+                    return;
+                }
+                String s = (String) v;
+                int start = f.prefix != null ? f.prefix.length() : 0;
+                int end = f.suffix != null ? s.length() - f.suffix.length() : s.length();
+                if (start > end || start > s.length() || end < 0) {
+                    writeRawString(sb, s, inWrap, false);
+                    return;
+                }
+                String suf = s.substring(start, end);
                 if (f.delta) {
                     long cur = Long.parseLong(suf);
                     sb.append(cur - f.prev);
@@ -1829,7 +1936,7 @@ public final class DocCodec {
             name = readQuoted(c);
         } else {
             int st = c.p;
-            while (!c.eof() && "{[?=@+^,}\n".indexOf(c.peek()) < 0) c.p++;
+            while (!c.eof() && "{[?=@+^$,}\n".indexOf(c.peek()) < 0) c.p++;
             name = DocCursor.internSub(c.s, st, c.p);
         }
         Field f = new Field(name);
@@ -1876,21 +1983,38 @@ public final class DocCodec {
                     break;
                 }
             }
-            case '^' -> {
-                c.p++;
-                f.kind = PREFIX;
-                if (!c.eof() && c.peek() == '"') {
-                    f.prefix = readQuoted(c);
-                } else {
-                    int st = c.p;
-                    while (!c.eof() && "+,}\n;".indexOf(c.peek()) < 0) c.p++;
-                    f.prefix = c.s.substring(st, c.p);
+            case '^', '$', '+' -> {
+                while (!c.eof() && (c.peek() == '^' || c.peek() == '$' || c.peek() == '+')) {
+                    char mod = c.peek();
+                    if (mod == '^') {
+                        c.p++;
+                        f.kind = PREFIX;
+                        if (!c.eof() && c.peek() == '"') {
+                            f.prefix = readQuoted(c);
+                        } else {
+                            int st = c.p;
+                            while (!c.eof() && "+,}\n;$".indexOf(c.peek()) < 0) c.p++;
+                            f.prefix = c.s.substring(st, c.p);
+                        }
+                    } else if (mod == '$') {
+                        c.p++;
+                        f.kind = PREFIX;
+                        if (!c.eof() && c.peek() == '"') {
+                            f.suffix = readQuoted(c);
+                        } else {
+                            int st = c.p;
+                            while (!c.eof() && "+,}\n;^".indexOf(c.peek()) < 0) c.p++;
+                            f.suffix = c.s.substring(st, c.p);
+                        }
+                    } else if (mod == '+') {
+                        c.p++;
+                        if (f.kind == PREFIX) {
+                            f.delta = true;
+                        } else {
+                            f.kind = DELTA;
+                        }
+                    }
                 }
-                if (!c.eof() && c.peek() == '+') { c.p++; f.delta = true; }
-            }
-            case '+' -> {
-                c.p++;
-                f.kind = DELTA;
             }
             default -> { }
         }
@@ -2024,12 +2148,18 @@ public final class DocCodec {
             }
             case PREFIX -> {
                 if (atStop(c, inWrap)) return ABSENT;
+                if (!c.eof() && c.peek() == '~') {
+                    c.p++;
+                    return null;
+                }
+                String pfx = f.prefix != null ? f.prefix : "";
+                String sfx = f.suffix != null ? f.suffix : "";
                 if (f.delta) {
                     long d = readLong(c);
                     f.prev += d;
-                    return f.prefix + f.prev;
+                    return pfx + f.prev + sfx;
                 }
-                return f.prefix + readRaw(c, inWrap);
+                return pfx + readRaw(c, inWrap) + sfx;
             }
             default -> {
                 if (atStop(c, inWrap)) return ABSENT;

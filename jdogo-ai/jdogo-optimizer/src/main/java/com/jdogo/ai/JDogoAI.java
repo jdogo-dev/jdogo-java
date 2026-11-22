@@ -18,7 +18,7 @@ public final class JDogoAI {
 
     /** Concise, token-efficient instruction template for standard JDogo tables (~14 tokens). */
     public static final String JDOGO_INSTRUCTION_CONCISE =
-            "JDogo: '@' header, rows newline-separated, '~' null.";
+            "JDogo: '@' header (^P prefix, $S suffix), rows newline-separated, '~' null.";
 
     /** Concise instruction template for JDogo tables with dictionary encoding (~20 tokens). */
     public static final String JDOGO_INSTRUCTION_DICT =
@@ -125,7 +125,7 @@ public final class JDogoAI {
         Map<String, OptimizationResult.CandidateMetric> candidateMetrics = new LinkedHashMap<>();
         long startNs = System.nanoTime();
 
-        // Candidate A: JDogo Standard (fast structural schema hoisting, no dictionary indirection)
+        // Candidate A: JDogo Standard (fast structural schema hoisting, no dictionary indirection, raw CSV)
         String standardPayload = DocCodec.encodeStandard(data);
         long tStandard = System.nanoTime() - startNs;
         int standardRawTokens = ModelTokenizer.countTokensForModel(standardPayload, options.model()).tokenCount();
@@ -138,7 +138,21 @@ public final class JDogoAI {
                 standardPayload.getBytes(StandardCharsets.UTF_8).length, tStandard
         ));
 
-        // Candidate B: JDogo Optimized (calibrated dictionary, delta, and leaf optimization)
+        // Candidate B: JDogo Legible (constants, boundary-cut prefixes and suffixes; no dictionary, deltas, or dittos)
+        long tLegibleStart = System.nanoTime();
+        String legiblePayload = DocCodec.encodeLegible(data);
+        long tLegible = System.nanoTime() - tLegibleStart;
+        int legibleRawTokens = ModelTokenizer.countTokensForModel(legiblePayload, options.model()).tokenCount();
+        String legibleInstr = options.includeFormatInstructions() ? JDOGO_INSTRUCTION_CONCISE : "";
+        int legibleInstrTokens = legibleInstr.isEmpty() ? 0 :
+                ModelTokenizer.countTokensForModel(legibleInstr, options.model()).tokenCount();
+        candidateMetrics.put("JDOGO_LEGIBLE", new OptimizationResult.CandidateMetric(
+                "JDOGO_LEGIBLE", legibleRawTokens, legibleInstrTokens,
+                legibleRawTokens + legibleInstrTokens,
+                legiblePayload.getBytes(StandardCharsets.UTF_8).length, tLegible
+        ));
+
+        // Candidate C: JDogo Optimized (calibrated dictionary, delta, and leaf optimization)
         long tOptStart = System.nanoTime();
         String optimizedPayload = DocCodec.encodeOptimized(data);
         long tOpt = System.nanoTime() - tOptStart;
@@ -182,6 +196,12 @@ public final class JDogoAI {
             selectedRawTokens = standardRawTokens;
             selectedInstrTokens = standardInstrTokens;
             strategyName = "JDOGO_STANDARD";
+        } else if (options.mode() == OptimizationMode.FORCE_JDOGO_LEGIBLE) {
+            selectedPayload = legiblePayload;
+            selectedInstr = legibleInstr;
+            selectedRawTokens = legibleRawTokens;
+            selectedInstrTokens = legibleInstrTokens;
+            strategyName = "JDOGO_LEGIBLE";
         } else if (options.mode() == OptimizationMode.FORCE_JDOGO || options.mode() == OptimizationMode.FORCE_JDOGO_DICTIONARY
                 || options.mode() == OptimizationMode.FORCE_JDOGO_NUMERIC) {
             selectedPayload = optimizedPayload;
@@ -223,19 +243,28 @@ public final class JDogoAI {
             );
 
             int totalStandard = standardRawTokens + standardInstrTokens;
+            int totalLegible = legibleRawTokens + legibleInstrTokens;
             int totalOpt = optRawTokens + optInstrTokens;
 
-            // Efficiency Invariant: Never select Optimized if total prompt tokens are >= Standard Columnar
-            boolean optMoreEfficient = totalOpt < totalStandard;
+            // Efficiency Invariant: Never select Optimized if total prompt tokens are >= Legible/Standard Columnar
+            boolean optMoreEfficient = totalOpt < totalLegible && totalOpt < totalStandard;
 
             if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk || !optMoreEfficient) {
                 // In MAX_THROUGHPUT, conservative ACCURACY_FIRST, or when dictionary declarations negate token savings:
-                // Guarantee direct token comprehension via Standard Columnar JDogo (~30-50% token reduction, zero index confusion)
-                selectedPayload = standardPayload;
-                selectedInstr = standardInstr;
-                selectedRawTokens = standardRawTokens;
-                selectedInstrTokens = standardInstrTokens;
-                strategyName = "JDOGO_STANDARD";
+                // Guarantee direct token comprehension via Legible Columnar JDogo (~30-50% token reduction, zero index confusion)
+                if (totalLegible <= totalStandard) {
+                    selectedPayload = legiblePayload;
+                    selectedInstr = legibleInstr;
+                    selectedRawTokens = legibleRawTokens;
+                    selectedInstrTokens = legibleInstrTokens;
+                    strategyName = "JDOGO_LEGIBLE";
+                } else {
+                    selectedPayload = standardPayload;
+                    selectedInstr = standardInstr;
+                    selectedRawTokens = standardRawTokens;
+                    selectedInstrTokens = standardInstrTokens;
+                    strategyName = "JDOGO_STANDARD";
+                }
             } else {
                 // Only allowed when explicitly opted into COMPRESSION_FIRST, or on verified small cohorts with low risk
                 selectedPayload = optimizedPayload;

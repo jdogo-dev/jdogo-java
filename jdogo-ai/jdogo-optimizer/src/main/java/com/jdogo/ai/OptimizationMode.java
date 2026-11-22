@@ -22,6 +22,11 @@ public enum OptimizationMode {
     FORCE_JDOGO_STANDARD,
 
     /**
+     * Forces legible JDogo tabular representation (constants, snapped prefixes, snapped suffixes; no dictionary/deltas/dittos).
+     */
+    FORCE_JDOGO_LEGIBLE,
+
+    /**
      * Forces column dictionary encoding for low-cardinality values.
      */
     FORCE_JDOGO_DICTIONARY,
