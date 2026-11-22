@@ -174,6 +174,8 @@ public final class DocCodec {
         final boolean allowDelta;
         final boolean allowAffine;
         final boolean preserveKeys;
+        /** Question text the payload will be asked with (key-preserving mode only); may be null. */
+        String question;
         boolean sawNested;
 
         Opts(boolean nest, boolean opt) {
@@ -246,19 +248,156 @@ public final class DocCodec {
      * but never strips prefixes or suffixes from identifier columns.
      */
     public static String encodeLegibleKeys(Object v) {
+        return encodeLegibleKeys(v, null);
+    }
+
+    /**
+     * Key-preserving Legible encoding for a known question: any column whose values the question
+     * quotes (e.g. "where email is henry.smith@acme.io") is written verbatim, so the model can match
+     * the question text against the data without reconstructing hoisted prefixes or suffixes.
+     */
+    public static String encodeLegibleKeys(Object v, String question) {
         // Try nested headers (col{a,b}, col[]{a,b}) first: for rows that contain objects or lists of
         // objects they remove the repeated inner key names. Keep them only when they are shorter.
         Opts nested = new Opts(true, true, false, false, false, true, true);
+        nested.question = question;
         String res = encodeWith(v, nested);
-        if (res != null && nested.sawNested) {
-            String flat = encodeWith(v, new Opts(false, true, false, false, false, true, true));
-            if (flat != null && flat.length() <= res.length()) res = flat;
-        } else if (res == null || !nested.sawNested) {
-            String flat = encodeWith(v, new Opts(false, true, false, false, false, true, true));
-            if (flat != null) res = flat;
+        if (res == null || nested.sawNested) {
+            Opts flatOpts = new Opts(false, true, false, false, false, true, true);
+            flatOpts.question = question;
+            String flat = encodeWith(v, flatOpts);
+            if (flat != null && (res == null || flat.length() <= res.length())) res = flat;
+        }
+        if (v instanceof List<?> rows && allMaps(rows) && (res == null || (res.charAt(0) == '@' && isWideSparse(rows)))) {
+            // A list of objects that has no table form (conflicting key order) or is wide and sparse:
+            // in CSV such rows are runs of empty cells and models must count commas to find a column
+            // (live runs: long reasoning, truncations). Keep the leading columns every row has as CSV
+            // and label only the remaining fields, which each row lists only when present.
+            String hybrid = encodeHybrid(rows);
+            if (hybrid != null) return hybrid;
         }
         if (res != null) return res;
         return encodeInlineTop(v);
+    }
+
+    /** Minimum column count and maximum fill ratio for a table to be written in the hybrid form. */
+    static final int SPARSE_MIN_COLUMNS = 8;
+    static final double SPARSE_MAX_FILL = 0.5;
+
+    private static boolean allMaps(List<?> rows) {
+        if (rows.size() < 2) return false;
+        for (Object r : rows) if (!(r instanceof Map<?, ?>)) return false;
+        return true;
+    }
+
+    /** True for a list of objects whose union of keys is wide and mostly absent per row. */
+    static boolean isWideSparse(List<?> rows) {
+        if (rows.size() < 2) return false;
+        java.util.Set<Object> keys = new java.util.HashSet<>();
+        long present = 0;
+        for (Object r : rows) {
+            if (!(r instanceof Map<?, ?> m)) return false;
+            keys.addAll(m.keySet());
+            present += m.size();
+        }
+        if (keys.size() < SPARSE_MIN_COLUMNS) return false;
+        return present < SPARSE_MAX_FILL * keys.size() * rows.size();
+    }
+
+    private static final java.util.regex.Pattern HYBRID_NAME = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_.\\-]*");
+    private static final java.util.regex.Pattern NUMBER_TOKEN = java.util.regex.Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
+
+    /**
+     * Hybrid rows: "@:" + the leading columns every row has (in that order, scalar values), then one row
+     * per line: those columns as CSV, then " name=value" for each other field the row has, in row order.
+     * Returns null when a key is not a plain name (the caller keeps the table or inline form).
+     */
+    public static String encodeHybrid(List<?> rows) {
+        List<String> dense = null;
+        for (Object r : rows) {
+            Map<?, ?> m = (Map<?, ?>) r;
+            List<String> prefix = new ArrayList<>();
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (!(e.getKey() instanceof String k) || !HYBRID_NAME.matcher(k).matches()) return null;
+                if (dense != null && prefix.size() >= dense.size()) continue;
+                if (dense != null && !dense.get(prefix.size()).equals(k)) break;
+                if (!isHybridScalar(e.getValue())) break;
+                prefix.add(k);
+            }
+            if (dense == null) dense = prefix;
+            else if (prefix.size() < dense.size()) dense = dense.subList(0, prefix.size());
+        }
+        // An empty row would be an empty line, which trailing-newline trimming can drop.
+        if (dense.isEmpty()) for (Object r : rows) if (((Map<?, ?>) r).isEmpty()) return null;
+        // Validate the remaining keys too (rows past the dense prefix).
+        for (Object r : rows) for (Object k : ((Map<?, ?>) r).keySet()) {
+            if (!(k instanceof String ks) || !HYBRID_NAME.matcher(ks).matches()) return null;
+        }
+        StringBuilder sb = new StringBuilder("@:");
+        for (int i = 0; i < dense.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(dense.get(i));
+        }
+        for (Object r : rows) {
+            sb.append('\n');
+            int i = 0;
+            boolean first = true;
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) r).entrySet()) {
+                if (i < dense.size()) {
+                    if (i > 0) sb.append(',');
+                    writeHybridScalar(sb, e.getValue());
+                    i++;
+                    first = false;
+                    continue;
+                }
+                if (!first) sb.append(' ');
+                first = false;
+                sb.append((String) e.getKey()).append('=');
+                Object val = e.getValue();
+                if (isHybridScalar(val)) writeHybridScalar(sb, val);
+                else writeInline(sb, val, false, false);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isHybridScalar(Object v) {
+        return v == null || v instanceof String || v instanceof Number || v instanceof Boolean;
+    }
+
+    private static void writeHybridScalar(StringBuilder sb, Object v) {
+        if (v == null) { sb.append('~'); return; }
+        if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
+        if (v instanceof Number n) { DocEscaper.appendNumToken(sb, n); return; }
+        String s = (String) v;
+        boolean bare = !s.isEmpty() && !s.equals("~") && !s.equals("true") && !s.equals("false")
+                && !NUMBER_TOKEN.matcher(s).matches() && s.charAt(0) != '{' && s.charAt(0) != '[';
+        for (int i = 0; bare && i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= ' ' || c == ',' || c == '=' || c == '"' || c == '\\') bare = false;
+        }
+        if (bare) sb.append(s);
+        else DocEscaper.quote(sb, s);
+    }
+
+    private static Object readHybridScalar(Cursor c, boolean denseCell) {
+        if (c.eof()) throw c.err("missing value");
+        char ch = c.peek();
+        if (ch == '"') return readQuoted(c);
+        if (!denseCell && (ch == '{' || ch == '[')) return parseValue(c, false);
+        int start = c.p;
+        while (!c.eof()) {
+            char x = c.peek();
+            if (x == ' ' || x == '\n' || (denseCell && x == ',')) break;
+            c.p++;
+        }
+        String tok = c.s.substring(start, c.p);
+        if (tok.isEmpty()) throw c.err("empty value");
+        if (tok.equals("~")) return null;
+        if (tok.equals("true")) return Boolean.TRUE;
+        if (tok.equals("false")) return Boolean.FALSE;
+        if (NUMBER_TOKEN.matcher(tok).matches()) return parseNumber(tok);
+        return tok;
     }
 
     public static String encodeInline(Object v) {
@@ -1342,7 +1481,8 @@ public final class DocCodec {
             if (distinctSet.size() > 99) break;
         }
 
-        boolean isIdent = o.preserveKeys && isIdentifierColumn(f.name, vals, isFirstColumn);
+        boolean isIdent = o.preserveKeys && (isIdentifierColumn(f.name, vals, isFirstColumn)
+                || quotedByQuestion(vals, o.question));
         String pfx = (o.allowAffine && !isIdent) ? snapPrefix(vals) : "";
         String sfx = (o.allowAffine && !isIdent) ? snapSuffix(vals, pfx.length()) : "";
         if (o.preserveKeys && (!pfx.isEmpty() || !sfx.isEmpty()) && strippingLeavesBareNumbers(vals, pfx, sfx)) {
@@ -1416,6 +1556,27 @@ public final class DocCodec {
             f.suffix = sfx.isEmpty() ? null : sfx;
             f.delta = prefixDelta;
         }
+    }
+
+    /** True when the question quotes one of the column's values as a whole word. */
+    static boolean quotedByQuestion(List<?> vals, String question) {
+        if (question == null || question.isEmpty()) return false;
+        Set<String> seen = new HashSet<>();
+        for (Object v : vals) {
+            if (!(v instanceof String s) || s.length() < 2 || !seen.add(s)) continue;
+            int from = 0;
+            while (true) {
+                int at = question.indexOf(s, from);
+                if (at < 0) break;
+                int end = at + s.length();
+                boolean leftOk = at == 0 || !Character.isLetterOrDigit(question.charAt(at - 1));
+                boolean rightOk = end == question.length() || !Character.isLetterOrDigit(question.charAt(end));
+                if (leftOk && rightOk) return true;
+                from = at + 1;
+            }
+            if (seen.size() > 2000) break;
+        }
+        return false;
     }
 
     /** True when removing the affixes would leave a bare number in at least half of the non-null cells. */
@@ -1876,6 +2037,40 @@ public final class DocCodec {
             }
             return rows;
         }
+        if (s.startsWith(":", 1)) {
+            // Hybrid rows: "@:a,b" then per line the a,b cells, then " name=value" for each other field.
+            c.p = 2;
+            List<String> dense = new ArrayList<>();
+            while (!c.eof() && c.peek() != '\n') {
+                int st = c.p;
+                while (!c.eof() && c.peek() != ',' && c.peek() != '\n') c.p++;
+                dense.add(c.s.substring(st, c.p));
+                if (!c.eof() && c.peek() == ',') c.p++;
+            }
+            List<Object> rows = new ArrayList<>();
+            while (!c.eof()) {
+                c.expect('\n');
+                if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                Map<String, Object> row = new LinkedHashMap<>();
+                for (int i = 0; i < dense.size(); i++) {
+                    if (i > 0) c.expect(',');
+                    row.put(dense.get(i), readHybridScalar(c, true));
+                }
+                boolean first = dense.isEmpty();
+                while (!c.eof() && c.peek() != '\n') {
+                    if (!first) c.expect(' ');
+                    first = false;
+                    int st = c.p;
+                    while (!c.eof() && c.peek() != '=' && c.peek() != ' ' && c.peek() != '\n') c.p++;
+                    String key = c.s.substring(st, c.p);
+                    if (key.isEmpty()) throw c.err("empty field name");
+                    c.expect('=');
+                    row.put(key, readHybridScalar(c, false));
+                }
+                rows.add(row);
+            }
+            return rows;
+        }
         int mode = 0; // 0 list, 1 object, 2 keyed
         if (s.startsWith("=", 1)) { mode = 1; c.p = 2; }
         else if (s.startsWith("{}", 1)) { mode = 2; c.p = 3; }
@@ -1938,7 +2133,7 @@ public final class DocCodec {
             return;
         }
         c.p = 1;
-        if (s.startsWith("[]", 1)) {
+        if (s.startsWith("[]", 1) || s.startsWith(":", 1)) {
             Object matrix = decode(text);
             visitor.onScalarOrTree(matrix);
             visitor.onDocumentEnd();

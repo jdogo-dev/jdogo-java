@@ -37,6 +37,16 @@ public final class JDogoAI {
      */
     public static String instructionFor(String payload) {
         if (payload == null || payload.isEmpty() || payload.charAt(0) != '@') return JDOGO_INSTRUCTION_CONCISE;
+        if (payload.startsWith("@:")) {
+            int nl0 = payload.indexOf('\n');
+            String cols = nl0 < 0 ? payload.substring(2) : payload.substring(2, nl0);
+            int rows = 0;
+            for (int i = 0; i < payload.length(); i++) if (payload.charAt(i) == '\n') rows++;
+            String lead = cols.isEmpty() ? "Each row lists" : "Each row starts with " + cols.replace(",", ", ") + " (comma-separated), then lists";
+            return "Data has " + rows + (rows == 1 ? " row" : " rows") + ", one per line after the '@:' header line. " + lead
+                    + " only the other fields it has, as name=value separated by spaces; a field not listed is missing from that row."
+                    + (payload.contains("=~") || payload.contains(",~") ? " '~' is null." : "");
+        }
         int nl = payload.indexOf('\n');
         String header = nl < 0 ? payload.substring(1) : payload.substring(1, nl);
         String body = nl < 0 ? "" : payload.substring(nl + 1);
@@ -59,7 +69,10 @@ public final class JDogoAI {
         }
         boolean nulls = body.startsWith("~,") || body.contains(",~,") || body.contains(",~\n")
                 || body.contains("\n~,") || body.endsWith(",~");
-        StringBuilder sb = new StringBuilder("Data is a CSV table: the first line (after '@') names the columns, then one row per line.");
+        int rows = 0;
+        for (String line : body.split("\n")) if (!line.isEmpty()) rows++;
+        StringBuilder sb = new StringBuilder("Data is a CSV table of " + rows + (rows == 1 ? " row" : " rows")
+                + ": the first line (after '@') names the columns, then one row per line.");
         if (keyed) sb.append(" '@{}': each row starts with its key name.");
         if (objCol) sb.append(" 'col{a,b}': the object's fields a, b fill that many cells in the row.");
         if (listCol) sb.append(" 'col[]{a,b}': a list in [ ], items separated by ';', each item's a, b separated by ','.");
@@ -68,6 +81,11 @@ public final class JDogoAI {
         else if (pfx) sb.append(" 'col^P': add P before every value of that column.");
         else if (sfx) sb.append(" 'col$S': add S after every value of that column.");
         if (nulls) sb.append(" '~' is null.");
+        boolean empty = false;
+        for (String line : body.split("\n")) {
+            if (line.startsWith(",") || line.endsWith(",") || line.contains(",,")) { empty = true; break; }
+        }
+        if (empty) sb.append(" An empty cell means the row does not have that field.");
         return sb.toString();
     }
 
@@ -181,24 +199,30 @@ public final class JDogoAI {
                 standardPayload.getBytes(StandardCharsets.UTF_8).length, tStandard
         ));
 
-        // Candidate B: JDogo Legible (constants, boundary-cut prefixes and suffixes; no dictionary, deltas, or dittos)
-        long tLegibleStart = System.nanoTime();
-        String legiblePayload = DocCodec.encodeLegible(data);
-        long tLegible = System.nanoTime() - tLegibleStart;
-        int legibleRawTokens = ModelTokenizer.countTokensForModel(legiblePayload, options.model()).tokenCount();
+        // Candidate B: JDogo Legible (strips affixes from identifier columns too). AUTO never ships it
+        // (it cost lookup accuracy live), so it is only encoded when explicitly forced.
+        String legiblePayload = null;
+        int legibleRawTokens = 0;
         String legibleInstr = options.includeFormatInstructions() ? JDOGO_INSTRUCTION_CONCISE : "";
-        int legibleInstrTokens = legibleInstr.isEmpty() ? 0 :
-                ModelTokenizer.countTokensForModel(legibleInstr, options.model()).tokenCount();
-        candidateMetrics.put("JDOGO_LEGIBLE", new OptimizationResult.CandidateMetric(
-                "JDOGO_LEGIBLE", legibleRawTokens, legibleInstrTokens,
-                legibleRawTokens + legibleInstrTokens,
-                legiblePayload.getBytes(StandardCharsets.UTF_8).length, tLegible
-        ));
+        int legibleInstrTokens = 0;
+        if (options.mode() == OptimizationMode.FORCE_JDOGO_LEGIBLE) {
+            long tLegibleStart = System.nanoTime();
+            legiblePayload = DocCodec.encodeLegible(data);
+            long tLegible = System.nanoTime() - tLegibleStart;
+            legibleRawTokens = ModelTokenizer.countTokensForModel(legiblePayload, options.model()).tokenCount();
+            legibleInstrTokens = legibleInstr.isEmpty() ? 0 :
+                    ModelTokenizer.countTokensForModel(legibleInstr, options.model()).tokenCount();
+            candidateMetrics.put("JDOGO_LEGIBLE", new OptimizationResult.CandidateMetric(
+                    "JDOGO_LEGIBLE", legibleRawTokens, legibleInstrTokens,
+                    legibleRawTokens + legibleInstrTokens,
+                    legiblePayload.getBytes(StandardCharsets.UTF_8).length, tLegible
+            ));
+        }
 
         // Candidate B2: JDogo Legible-Keys (Legible, but identifier columns keep their full values).
         // AUTO uses this one: stripping key prefixes (TX_100042 -> 100042) cost lookup accuracy in live runs.
         long tKeysStart = System.nanoTime();
-        String legibleKeysPayload = DocCodec.encodeLegibleKeys(data);
+        String legibleKeysPayload = DocCodec.encodeLegibleKeys(data, options.question());
         long tKeys = System.nanoTime() - tKeysStart;
         int legibleKeysRawTokens = ModelTokenizer.countTokensForModel(legibleKeysPayload, options.model()).tokenCount();
         String legibleKeysInstr = options.includeFormatInstructions() ? instructionFor(legibleKeysPayload) : "";
@@ -215,18 +239,21 @@ public final class JDogoAI {
         String optimizedPayload = DocCodec.encodeOptimized(data);
         long tOpt = System.nanoTime() - tOptStart;
         int optRawTokens = ModelTokenizer.countTokensForModel(optimizedPayload, options.model()).tokenCount();
+        // Read dictionary / prefix use from the header instead of compiling the schema a second time.
         boolean hasDict = false;
         boolean hasPrefix = false;
-        try {
-            com.jdogo.core.doc.DocCodec.CompiledSchema schema = com.jdogo.core.doc.DocCodec.compile(data);
-            if (schema != null) {
-                hasDict = schema.hasDict();
-                hasPrefix = schema.hasPrefix();
+        int nl = optimizedPayload.indexOf('\n');
+        if (optimizedPayload.startsWith("@") && nl > 0) {
+            String header = optimizedPayload.substring(1, nl);
+            if (header.startsWith("{}") || header.startsWith("=") || header.startsWith("[]")) header = header.substring(header.startsWith("=") ? 1 : 2);
+            for (String spec : header.split(",")) {
+                for (int i = 0; i < spec.length(); i++) {
+                    char c = spec.charAt(i);
+                    if (c == '@') { hasDict = true; break; }
+                    if (c == '^') { hasPrefix = true; break; }
+                    if (c == '$' || c == '=' || c == '+' || c == '{' || c == '[' || c == '"') break;
+                }
             }
-        } catch (Exception ignored) {
-            hasDict = optimizedPayload.contains("@") && optimizedPayload.indexOf('\n') > 0
-                    && optimizedPayload.substring(0, optimizedPayload.indexOf('\n')).indexOf('@', 1) > 0;
-            hasPrefix = optimizedPayload.contains("^");
         }
         String optInstr = options.includeFormatInstructions() ?
                 (hasDict ? JDOGO_INSTRUCTION_DICT : JDOGO_INSTRUCTION_CONCISE) : "";
@@ -310,7 +337,9 @@ public final class JDogoAI {
             if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk || !optMoreEfficient) {
                 // In MAX_THROUGHPUT, conservative ACCURACY_FIRST, or when dictionary declarations negate token savings:
                 // Use key-preserving Legible JDogo: affix/constant hoisting on non-key columns, identifiers kept verbatim
-                if (totalLegible <= totalStandard) {
+                // Record lines ('@:') are chosen for wide sparse tables on accuracy grounds even though
+                // they are longer than the sparse CSV table; keep them.
+                if (totalLegible <= totalStandard || legibleKeysPayload.startsWith("@:")) {
                     selectedPayload = legibleKeysPayload;
                     selectedInstr = legibleKeysInstr;
                     selectedRawTokens = legibleKeysRawTokens;

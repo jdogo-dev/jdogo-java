@@ -115,7 +115,7 @@ public class JDogoAITest {
         String canonicalStandardPayload = com.jdogo.core.doc.DocCodec.encodeStandard(list);
         // AUTO now ships the key-preserving payload with an instruction that explains only the header features used.
         String canonicalLegiblePayload = com.jdogo.core.doc.DocCodec.encodeLegibleKeys(list);
-        String expectedLegiblePrompt = JDogoAI.instructionFor(canonicalLegiblePayload) + "\n\n" + question + "\n\nData:\n" + canonicalLegiblePayload;
+        String expectedLegiblePrompt = OptimizationResult.layout(JDogoAI.instructionFor(canonicalLegiblePayload), canonicalLegiblePayload, question);
 
         // Verify FORCE_JDOGO_STANDARD
         OptimizationResult forceStd = JDogoAI.optimize(list, OptimizationOptions.builder()
@@ -170,7 +170,7 @@ public class JDogoAITest {
             assertEquals(com.jdogo.core.doc.DocCodec.encodeLegibleKeys(ledger), res.rawPayload());
             assertTrue(res.rawPayload().contains("\nTX_100042,"), "key column must keep its TX_ prefix");
             assertTrue(res.rawPayload().startsWith("@tx_id,account_from,account_to,amount,status\nTX_100001,ACC_1,ACC_8,"), res.rawPayload().substring(0, 60));
-            assertTrue(res.formatPrompt("Q").startsWith(JDogoAI.instructionFor(res.rawPayload()) + "\n\nQ"));
+            assertEquals(OptimizationResult.layout(JDogoAI.instructionFor(res.rawPayload()), res.rawPayload(), "Q"), res.formatPrompt("Q"));
         }
     }
 
@@ -185,5 +185,48 @@ public class JDogoAITest {
         String nested = JDogoAI.instructionFor("@order_id,customer{id,city},items[]{sku,qty}\nO1,C1,Paris,[S1,1;S2,2]");
         assertTrue(nested.contains("'col{a,b}'") && nested.contains("'col[]{a,b}'"), nested);
         assertEquals(JDogoAI.JDOGO_INSTRUCTION_DICT, JDogoAI.instructionFor("@status@A;B\n0\n1"));
+        assertTrue(JDogoAI.instructionFor("@id,page,device\nE1,home,\nE2,,web").contains("empty cell"));
+        assertFalse(plain.contains("empty cell"), plain);
+    }
+
+    @Test
+    public void autoWritesWideSparseTablesAsHybridRows() {
+        String[] extra = {"user", "session", "page", "referrer", "device", "country", "campaign", "variant", "latency"};
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("event_id", "EVT-" + (900000 + i));
+            m.put("type", i % 3 == 0 ? "click" : "view");
+            m.put(extra[i % extra.length], extra[i % extra.length] + "_" + i);
+            m.put(extra[(i + 4) % extra.length], 100 + i);
+            rows.add(m);
+        }
+        OptimizationResult res = JDogoAI.optimize(rows, OptimizationOptions.builder().model("openai/gpt-4o-mini").build());
+        assertTrue(res.rawPayload().startsWith("@:event_id,type\nEVT-900000,click user=user_0 device=100\n"), res.rawPayload().substring(0, 60));
+        String prompt = res.formatPrompt("How many?");
+        assertTrue(prompt.startsWith("Data has 50 rows, one per line after the '@:' header line. Each row starts with event_id, type (comma-separated)"), prompt.substring(0, 120));
+        assertFalse(prompt.contains("'~' is null"), prompt.substring(0, 200));
+        assertEquals(rows, com.jdogo.core.doc.DocCodec.decode(res.rawPayload()));
+    }
+
+    @Test
+    public void questionQuotedColumnsStayVerbatimAndRowCountIsStated() {
+        List<Map<String, Object>> people = new ArrayList<>();
+        for (int i = 1; i <= 30; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", i);
+            m.put("email", "person" + (char) ('a' + i % 26) + i + "@acme.io");
+            people.add(m);
+        }
+        String q = "Find the person where email is persone4@acme.io. What is their id?";
+        String blind = com.jdogo.core.doc.DocCodec.encodeLegibleKeys(people);
+        String aware = com.jdogo.core.doc.DocCodec.encodeLegibleKeys(people, q);
+        assertTrue(blind.startsWith("@id,email$@acme.io"), blind.substring(0, 30));
+        assertTrue(aware.startsWith("@id,email\n1,personb1@acme.io"), aware.substring(0, 40));
+        OptimizationResult res = JDogoAI.optimize(people, OptimizationOptions.builder()
+                .model("openai/gpt-4o-mini").question(q).build());
+        assertEquals(aware, res.rawPayload());
+        assertTrue(res.formatPrompt(q).startsWith("Data is a CSV table of 30 rows:"), res.formatPrompt(q));
+        assertTrue(res.formatPrompt(q).endsWith("\n\nQuestion: " + q));
     }
 }

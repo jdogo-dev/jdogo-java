@@ -118,7 +118,7 @@ public final class ByteDocCodec {
             byte[] probe = new byte[3];
             int n = pin.read(probe);
             pin.unread(probe, 0, n);
-            if (!(n >= 3 && probe[0] == '@' && probe[1] == '[' && probe[2] == ']')) {
+            if (!(n >= 3 && probe[0] == '@' && probe[1] == '[' && probe[2] == ']') && !(n >= 2 && probe[1] == ':')) {
                 // Tabular stream: decode rows incrementally without single giant byte[] buffer
                 JDogoStreamReader reader = new JDogoStreamReader(pin);
                 List<Map<String, Object>> rows = new java.util.ArrayList<>();
@@ -160,7 +160,7 @@ public final class ByteDocCodec {
             visitor.onDocumentEnd();
             return;
         }
-        if (!firstLine.startsWith("@") || firstLine.startsWith("@[]")) {
+        if (!firstLine.startsWith("@") || firstLine.startsWith("@[]") || firstLine.startsWith("@:")) {
             StringBuilder full = new StringBuilder(firstLine);
             String line;
             while ((line = reader.readLine()) != null) {

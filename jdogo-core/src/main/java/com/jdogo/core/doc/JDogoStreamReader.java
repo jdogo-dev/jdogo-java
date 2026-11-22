@@ -57,6 +57,9 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
             if (!line.startsWith("@")) {
                 throw new IllegalArgumentException("Invalid streaming JDogo header: expected '@...' but got: " + line);
             }
+            if (line.startsWith("@:")) {
+                throw new IllegalArgumentException("Record-line documents ('@:') are not streamable; decode them with DocCodec.decode");
+            }
             this.fields = DocCodec.parseHeaderSpecs(line);
             this.schema = DocCodec.schemaFor(this.fields);
             this.headerParsed = true;

@@ -74,18 +74,33 @@ public record OptimizationResult(
     }
 
     /**
-     * Formats a complete model prompt with consistent canonical structure:
-     * [Instruction]\n\n[Question]\n\nData:\n[RawPayload]
+     * Formats a complete model prompt with the data before the question:
+     * [Instruction]\n\nData:\n[RawPayload]\n\nQuestion: [Question]
+     * <p>
+     * Instruction and data form a stable prefix, so providers with prompt caching can reuse it
+     * across different questions over the same data.
      *
      * @param question the user or evaluation prompt question
      * @return structured, token-optimized prompt string
      */
     public String formatPrompt(String question) {
         String data = (rawPayload != null && !rawPayload.isEmpty()) ? rawPayload : encodedPayload;
+        return layout(instruction, data, question);
+    }
+
+    /** Previous layout ([Instruction]\n\n[Question]\n\nData:\n[Payload]), kept for reproducing older runs. */
+    public String formatPromptQuestionFirst(String question) {
+        String data = (rawPayload != null && !rawPayload.isEmpty()) ? rawPayload : encodedPayload;
         if (instruction == null || instruction.isEmpty()) {
             return question + "\n\nData:\n" + data;
         }
         return instruction + "\n\n" + question + "\n\nData:\n" + data;
+    }
+
+    /** Canonical prompt layout shared by every format in the benchmarks. */
+    public static String layout(String instruction, String data, String question) {
+        String head = (instruction == null || instruction.isEmpty()) ? "" : instruction + "\n\n";
+        return head + "Data:\n" + data + "\n\nQuestion: " + question;
     }
 
     public boolean savesTokens() {
