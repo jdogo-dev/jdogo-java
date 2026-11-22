@@ -11,6 +11,7 @@ public class OptimizationOptions {
     private final boolean includeFormatInstructions;
     private final int tokenBudget;
     private final EncodingType encodingType;
+    private final String question;
 
     private OptimizationOptions(Builder builder) {
         this.model = builder.model;
@@ -21,6 +22,7 @@ public class OptimizationOptions {
         this.includeFormatInstructions = builder.includeFormatInstructions;
         this.tokenBudget = builder.tokenBudget;
         this.encodingType = builder.encodingType;
+        this.question = builder.question;
     }
 
     public static Builder builder() {
@@ -35,6 +37,8 @@ public class OptimizationOptions {
     public boolean includeFormatInstructions() { return includeFormatInstructions; }
     public int tokenBudget() { return tokenBudget; }
     public EncodingType encodingType() { return encodingType; }
+    /** The question the payload will be asked with, when known; columns it quotes are kept verbatim. */
+    public String question() { return question; }
 
     public static final class Builder {
         private String model = "gpt-4o";
@@ -45,6 +49,12 @@ public class OptimizationOptions {
         private boolean includeFormatInstructions = true;
         private int tokenBudget = -1;
         private EncodingType encodingType = EncodingType.O200K_BASE;
+        private String question;
+
+        public Builder question(String question) {
+            this.question = question;
+            return this;
+        }
 
         public Builder policy(OptimizationPolicy policy) {
             this.policy = policy != null ? policy : OptimizationPolicy.ACCURACY_FIRST;

@@ -581,6 +581,60 @@ class DocCodecTest {
     }
 
     @Test
+    void wideSparseRowsUseHybridRowsAndRoundTrip() throws Exception {
+        String[] extra = {"user", "session", "page", "referrer", "device", "country", "campaign", "variant", "latency"};
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", "EVT-" + (900000 + i));
+            m.put("type", i % 3 == 0 ? "click" : "view");
+            m.put(extra[i % extra.length], i % 5 == 0 ? "a, \"b\" {c}" : (Object) (1000 + i));
+            if (i % 4 == 0) m.put(extra[(i + 3) % extra.length], null);
+            rows.add(m);
+        }
+        String enc = DocCodec.encodeLegibleKeys(rows);
+        assertThat(enc).startsWith("@:id,type\nEVT-900000,click user=\"a, \\\"b\\\" {c}\" referrer=~\nEVT-900001,view session=1001\n");
+        assertThat(enc.split("\n")).hasSize(41);
+        assertThat(DocCodec.decode(enc)).isEqualTo(rows);
+        assertThat(DocCodec.decode(enc.getBytes(java.nio.charset.StandardCharsets.UTF_8))).isEqualTo(rows);
+        assertThat(DocCodec.decode(new java.io.ByteArrayInputStream(enc.getBytes(java.nio.charset.StandardCharsets.UTF_8)))).isEqualTo(rows);
+        // Same rows with every field filled stay a CSV table.
+        List<Map<String, Object>> dense = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.get("id"));
+            m.put("type", r.get("type"));
+            for (String k : extra) m.put(k, r.containsKey(k) ? r.get(k) : 1);
+            dense.add(m);
+        }
+        assertThat(DocCodec.encodeLegibleKeys(dense)).startsWith("@id,type,");
+        // Plain Standard and Legible encodings are unchanged.
+        assertThat(DocCodec.encodeStandard(rows)).doesNotStartWith("@:");
+    }
+
+    @Test
+    void hybridRowsKeepTypesQuotingAndNestedValues() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        String[] keys = {"k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"};
+        Object[] vals = {"007", "true", "~", "", "New York", "a=b", 12.5, 3.0, false, null, obj("x", 1, "y", List.of(1, 2)), List.of("p", "q"), "x\ny", -4, "1e5"};
+        for (int i = 0; i < vals.length; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", "R" + i);
+            m.put(keys[i % keys.length], vals[i]);
+            rows.add(m);
+        }
+        String enc = DocCodec.encodeLegibleKeys(rows);
+        assertThat(enc).startsWith("@:id\nR0 k1=007\nR1 k2=\"true\"\nR2 k3=\"~\"\nR3 k4=\"\"\nR4 k5=\"New York\"");
+        assertThat(same(rows, DocCodec.decode(enc))).isTrue();
+        // No common leading column: every field is labelled.
+        List<Map<String, Object>> loose = new ArrayList<>();
+        for (int i = 0; i < 20; i++) loose.add(obj(keys[i % keys.length], i, keys[(i + 1) % keys.length], "v" + i));
+        String looseEnc = DocCodec.encodeLegibleKeys(loose);
+        assertThat(looseEnc).startsWith("@:\nk1=0 k2=v0\n");
+        assertThat(same(loose, DocCodec.decode(looseEnc))).isTrue();
+    }
+
+    @Test
     void conflictingKeyOrderStillFallsBackAndRoundTrips() {
         List<Map<String, Object>> rows = new ArrayList<>();
         rows.add(obj("a", 1, "b", 2));
