@@ -70,9 +70,9 @@ public final class AccuracyRiskEstimator {
     public static RiskAssessment assess(int rowCount, String payload, String modelId, boolean hasDict, boolean hasPrefix) {
         ModelTier tier = resolveModelTier(modelId);
 
-        if (!hasDict && !hasPrefix) {
+        if (!hasDict) {
             return new RiskAssessment(0.05, RiskLevel.LOW, FormatMode.COMPACT,
-                    "Payload uses standard direct tokens with zero dictionary index indirection.", false);
+                    "Payload uses direct row values with zero numeric dictionary index indirection.", false);
         }
 
         double score = tier.baselineRiskWeight();
@@ -91,12 +91,7 @@ public final class AccuracyRiskEstimator {
             score += 0.20;
         }
 
-        // 3. Prefix hoisting penalty: LLMs tend to read raw cells without re-attaching hoisted prefixes
-        if (hasPrefix && rowCount > 20) {
-            score += 0.25;
-        }
-
-        // 4. Dictionary density penalty (inspect header only to avoid counting array delimiters)
+        // 3. Dictionary density penalty (inspect header only to avoid counting array delimiters)
         String header = "";
         if (payload != null && payload.startsWith("@")) {
             int nl = payload.indexOf('\n');
@@ -110,7 +105,7 @@ public final class AccuracyRiskEstimator {
         // Enforce conservative boundary: any enterprise table (>= 20 rows) with dictionary
         // indirection is strictly at least MEDIUM risk (score >= 0.45), preventing AUTO from
         // deploying unvalidated dictionary compression in ACCURACY_FIRST mode.
-        if (rowCount >= 100 && (hasDict || hasPrefix)) {
+        if (rowCount >= 100 && hasDict) {
             score = Math.max(score, 0.45);
         }
 
@@ -122,13 +117,13 @@ public final class AccuracyRiskEstimator {
 
         if (score >= 0.60) {
             level = RiskLevel.HIGH;
-            rec = FormatMode.COMPACT; // Fall back to Standard Columnar JDogo
-            rationale = String.format("High index-shift risk (score %.2f, %d rows, tier %s). Standard Columnar JDogo selected to guarantee direct token comprehension.",
+            rec = FormatMode.COMPACT; // Fall back to Standard/Legible Columnar JDogo
+            rationale = String.format("High index-shift risk (score %.2f, %d rows, tier %s). Legible Columnar JDogo selected to guarantee direct token comprehension.",
                     score, rowCount, tier);
         } else if (score >= 0.35) {
             level = RiskLevel.MEDIUM;
             rec = FormatMode.COMPACT;
-            rationale = String.format("Moderate risk (score %.2f, %d rows). Standard Columnar recommended for accuracy-critical tasks.",
+            rationale = String.format("Moderate risk (score %.2f, %d rows). Legible Columnar recommended for accuracy-critical tasks.",
                     score, rowCount);
         } else {
             level = RiskLevel.LOW;

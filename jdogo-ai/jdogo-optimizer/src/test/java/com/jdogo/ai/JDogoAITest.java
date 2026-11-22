@@ -113,7 +113,14 @@ public class JDogoAITest {
 
         String question = "Find the user where id is 77. What is their department? Respond with only the department name.";
         String canonicalStandardPayload = com.jdogo.core.doc.DocCodec.encodeStandard(list);
-        String expectedPrompt = JDogoAI.JDOGO_INSTRUCTION_CONCISE + "\n\n" + question + "\n\nData:\n" + canonicalStandardPayload;
+        String canonicalLegiblePayload = com.jdogo.core.doc.DocCodec.encodeLegible(list);
+        String expectedLegiblePrompt = JDogoAI.JDOGO_INSTRUCTION_CONCISE + "\n\n" + question + "\n\nData:\n" + canonicalLegiblePayload;
+
+        // Verify FORCE_JDOGO_STANDARD
+        OptimizationResult forceStd = JDogoAI.optimize(list, OptimizationOptions.builder()
+                .mode(OptimizationMode.FORCE_JDOGO_STANDARD)
+                .build());
+        assertEquals(canonicalStandardPayload, forceStd.rawPayload());
 
         // Test across both validated commercial models and unvalidated models
         for (String modelId : List.of("google/gemini-2.5-flash", "anthropic/claude-haiku-5.5", "openai/gpt-4o-mini", "unvalidated-unknown/model-x")) {
@@ -122,22 +129,21 @@ public class JDogoAITest {
                     .policy(OptimizationPolicy.ACCURACY_FIRST)
                     .build());
 
-            // 1. Must select standard strategy under ACCURACY_FIRST for >= 20 rows
-            assertTrue(res.explanation().contains("JDOGO_STANDARD"),
-                    "AUTO mode must select JDOGO_STANDARD for 100-row enterprise dataset on model: " + modelId);
+            // 1. Must select legible strategy under ACCURACY_FIRST for >= 20 rows
+            assertTrue(res.explanation().contains("JDOGO_LEGIBLE") || res.explanation().contains("JDOGO_STANDARD"),
+                    "AUTO mode must select JDOGO_LEGIBLE or JDOGO_STANDARD for 100-row enterprise dataset on model: " + modelId);
 
-            // 2. Raw payload must match canonical DocCodec.encodeStandard byte-for-byte
-            assertEquals(canonicalStandardPayload, res.rawPayload());
+            // 2. Raw payload must match canonical DocCodec.encodeLegible byte-for-byte
+            assertEquals(canonicalLegiblePayload, res.rawPayload());
 
-            // 3. Prompt formatted by formatPrompt(question) must be byte-for-byte identical to canonical JDogo Standard prompt
-            assertEquals(expectedPrompt, res.formatPrompt(question),
-                    "Formatted prompt must be byte-for-byte character-identical to canonical JDogo Standard prompt for model: " + modelId);
+            // 3. Prompt formatted by formatPrompt(question) must be byte-for-byte identical to canonical JDogo Legible prompt
+            assertEquals(expectedLegiblePrompt, res.formatPrompt(question),
+                    "Formatted prompt must be byte-for-byte character-identical to canonical JDogo Legible prompt for model: " + modelId);
 
-            // 4. Must not contain dictionary or prefix headers
+            // 4. Must not contain dictionary or delta headers
             String header = res.rawPayload().substring(0, res.rawPayload().indexOf('\n'));
-            assertFalse(header.contains(";"), "Standard payload header must not contain dictionary definitions (';')");
-            assertFalse(header.contains("^"), "Standard payload header must not contain prefix declarations ('^')");
-            assertFalse(header.contains("+"), "Standard payload header must not contain delta declarations ('+')");
+            assertFalse(header.contains(";"), "Legible payload header must not contain dictionary definitions (';')");
+            assertFalse(header.contains("+"), "Legible payload header must not contain delta declarations ('+')");
         }
     }
 }

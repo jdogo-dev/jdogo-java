@@ -351,4 +351,53 @@ class DocCodecTest {
         assertThat(inlineList).doesNotContain("\n");
         assertThat(inlineList).isEqualTo("[1,2,hello]");
     }
+
+    @Test
+    void testSeparatorSnappedPrefixAndSuffixHoisting() {
+        List<Map<String, Object>> rows = List.of(
+                obj("tx_id", "TX_100001", "username", "user_1", "email", "employee1@corp.com", "status", "ACTIVE"),
+                obj("tx_id", "TX_100002", "username", "user_2", "email", "employee2@corp.com", "status", "ACTIVE"),
+                obj("tx_id", "TX_100003", "username", "user_3", "email", "employee3@corp.com", "status", "PENDING")
+        );
+
+        String legible = DocCodec.encodeLegible(rows);
+        assertThat(legible).contains("^TX_");
+        assertThat(legible).contains("^user_");
+        assertThat(legible).contains("^employee$@corp.com");
+        assertThat(legible).contains("100001,1,1,ACTIVE");
+        assertThat(legible).contains("100002,2,2,ACTIVE");
+        assertThat(legible).contains("100003,3,3,PENDING");
+
+        // Verify lossless round-trip decoding
+        Object decoded = DocCodec.decode(legible);
+        assertThat(decoded).isInstanceOf(List.class);
+        List<?> list = (List<?>) decoded;
+        assertThat(list).hasSize(3);
+        Map<?, ?> first = (Map<?, ?>) list.get(0);
+        assertThat(first.get("tx_id")).isEqualTo("TX_100001");
+        assertThat(first.get("username")).isEqualTo("user_1");
+        assertThat(first.get("email")).isEqualTo("employee1@corp.com");
+        assertThat(first.get("status")).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void testEncodeLegibleDisablesDictionaryAndDittos() {
+        List<Map<String, Object>> rows = List.of(
+                obj("id", 1, "department", "Engineering", "role", "Developer"),
+                obj("id", 2, "department", "Engineering", "role", "Developer"),
+                obj("id", 3, "department", "Engineering", "role", "Developer"),
+                obj("id", 4, "department", "Engineering", "role", "Developer")
+        );
+
+        String legible = DocCodec.encodeLegible(rows);
+        // department and role are constant across all 4 rows, so they become constants
+        assertThat(legible).contains("=Engineering");
+        assertThat(legible).contains("=Developer");
+        // Must NOT contain dictionary syntax (@v1;v2) or ditto marks
+        assertThat(legible).doesNotContain("@Engineering;");
+        assertThat(legible).doesNotContain("\n^");
+
+        Object decoded = DocCodec.decode(legible);
+        assertThat(same(rows, decoded)).isTrue();
+    }
 }
