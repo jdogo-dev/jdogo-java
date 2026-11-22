@@ -354,19 +354,20 @@ class DocCodecTest {
 
     @Test
     void testSeparatorSnappedPrefixAndSuffixHoisting() {
+        // email numbers differ from usernames so the collapse guard leaves both hoists in place
         List<Map<String, Object>> rows = List.of(
-                obj("tx_id", "TX_100001", "username", "user_1", "email", "employee1@corp.com", "status", "ACTIVE"),
-                obj("tx_id", "TX_100002", "username", "user_2", "email", "employee2@corp.com", "status", "ACTIVE"),
-                obj("tx_id", "TX_100003", "username", "user_3", "email", "employee3@corp.com", "status", "PENDING")
+                obj("tx_id", "TX_100001", "username", "user_1", "email", "employee501@corp.com", "status", "ACTIVE"),
+                obj("tx_id", "TX_100002", "username", "user_2", "email", "employee502@corp.com", "status", "ACTIVE"),
+                obj("tx_id", "TX_100003", "username", "user_3", "email", "employee503@corp.com", "status", "PENDING")
         );
 
         String legible = DocCodec.encodeLegible(rows);
         assertThat(legible).contains("^TX_");
         assertThat(legible).contains("^user_");
         assertThat(legible).contains("^employee$@corp.com");
-        assertThat(legible).contains("100001,1,1,ACTIVE");
-        assertThat(legible).contains("100002,2,2,ACTIVE");
-        assertThat(legible).contains("100003,3,3,PENDING");
+        assertThat(legible).contains("100001,1,501,ACTIVE");
+        assertThat(legible).contains("100002,2,502,ACTIVE");
+        assertThat(legible).contains("100003,3,503,PENDING");
 
         // Verify lossless round-trip decoding
         Object decoded = DocCodec.decode(legible);
@@ -376,7 +377,7 @@ class DocCodecTest {
         Map<?, ?> first = (Map<?, ?>) list.get(0);
         assertThat(first.get("tx_id")).isEqualTo("TX_100001");
         assertThat(first.get("username")).isEqualTo("user_1");
-        assertThat(first.get("email")).isEqualTo("employee1@corp.com");
+        assertThat(first.get("email")).isEqualTo("employee501@corp.com");
         assertThat(first.get("status")).isEqualTo("ACTIVE");
     }
 
@@ -399,5 +400,136 @@ class DocCodecTest {
 
         Object decoded = DocCodec.decode(legible);
         assertThat(same(rows, decoded)).isTrue();
+    }
+
+    // ------------------------------------------------------------ collapse guard
+
+    private static List<Map<String, Object>> collapsingUsers(int n) {
+        String[] depts = {"Engineering", "Sales", "Marketing", "Finance", "Legal"};
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= n; i++) {
+            rows.add(obj("id", i, "username", "user_" + i, "email", "employee" + i + "@corp.com",
+                    "department", depts[i % depts.length]));
+        }
+        return rows;
+    }
+
+    private static List<String> dataLines(String doc) {
+        List<String> lines = new ArrayList<>(Arrays.asList(doc.split("\n")));
+        lines.remove(0);
+        return lines;
+    }
+
+    @Test
+    void collapseGuardStopsHoistingThatDuplicatesAnotherColumn() {
+        List<Map<String, Object>> rows = collapsingUsers(100);
+        String legible = DocCodec.encodeLegible(rows);
+
+        // username would collapse to the id value under any hoist, so it stays verbatim;
+        // email keeps only its suffix so its cells read employee77, not 77
+        assertThat(legible.split("\n")[0]).isEqualTo("@id,username,email$@corp.com,department");
+        assertThat(dataLines(legible)).contains("77,user_77,employee77,Marketing");
+        for (String line : dataLines(legible)) {
+            String[] cells = line.split(",");
+            assertThat(cells[1]).isNotEqualTo(cells[0]);
+            assertThat(cells[2]).isNotEqualTo(cells[0]);
+        }
+        assertThat(same(rows, DocCodec.decode(legible))).isTrue();
+    }
+
+    @Test
+    void collapseGuardKeepsHoistsThatStayDistinct() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 100; i++) {
+            rows.add(obj("tx_id", "TX_" + (100000 + i), "account_from", "ACC_" + (i % 25),
+                    "account_to", "ACC_" + ((i + 7) % 25), "amount", 100.0 * i + 0.5));
+        }
+        String legible = DocCodec.encodeLegible(rows);
+        assertThat(legible.split("\n")[0]).isEqualTo("@tx_id^TX_,account_from^ACC_,account_to^ACC_,amount");
+        assertThat(same(rows, DocCodec.decode(legible))).isTrue();
+    }
+
+    @Test
+    void collapseGuardComparesTwoHoistedColumnsWithEachOther() {
+        // order_ref and invoice_ref share the same number; hoisting both would print 1,1 / 2,2 ...
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 50; i++) {
+            rows.add(obj("order_ref", "ORD-" + (5000 + i), "invoice_ref", "INV-" + (5000 + i), "qty", i % 7));
+        }
+        String legible = DocCodec.encodeLegible(rows);
+        String header = legible.split("\n")[0];
+        // exactly one of the two keeps its prefix
+        assertThat(header.contains("order_ref^ORD-") ^ header.contains("invoice_ref^INV-")).isTrue();
+        for (String line : dataLines(legible)) {
+            String[] cells = line.split(",");
+            assertThat(cells[0]).isNotEqualTo(cells[1]);
+        }
+        assertThat(same(rows, DocCodec.decode(legible))).isTrue();
+    }
+
+    @Test
+    void collapseGuardIgnoresOccasionalCoincidences() {
+        // code suffix equals qty in only a few rows: below the threshold, hoisting stays
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 40; i++) {
+            rows.add(obj("code", "SKU-" + (i * 37), "qty", i <= 3 ? i * 37 : i));
+        }
+        String legible = DocCodec.encodeLegible(rows);
+        assertThat(legible.split("\n")[0]).isEqualTo("@code^SKU-,qty");
+        assertThat(same(rows, DocCodec.decode(legible))).isTrue();
+    }
+
+    @Test
+    void collapseGuardAlsoAppliesToOptimizedEncoding() {
+        List<Map<String, Object>> rows = collapsingUsers(100);
+        String optimized = DocCodec.encodeOptimized(rows);
+        for (String line : dataLines(optimized)) {
+            String[] cells = line.split(",");
+            assertThat(cells[2]).isNotEqualTo(cells[0]);
+        }
+        assertThat(same(rows, DocCodec.decode(optimized))).isTrue();
+    }
+
+    @Test
+    void testEncodeLegibleKeysPreservesIdentifiers() {
+        String[] statuses = {"PENDING", "SETTLED", "FLAGGED", "FAILED", "AUDITED"};
+        List<Map<String, Object>> ledger = new ArrayList<>();
+        for (int i = 1; i <= 100; i++) {
+            ledger.add(obj("tx_id", "TX_" + (100000 + i),
+                    "account_from", "ACC_" + (i % 25),
+                    "account_to", "ACC_" + ((i + 7) % 25),
+                    "amount", 100.0 * i + 0.5,
+                    "status", statuses[i % statuses.length]));
+        }
+
+        String ledgerEncoded = DocCodec.encodeLegibleKeys(ledger);
+        String ledgerHeader = ledgerEncoded.split("\n")[0];
+        assertThat(ledgerHeader).isEqualTo("@tx_id,account_from^ACC_,account_to^ACC_,amount,status");
+
+        String[] ledgerLines = ledgerEncoded.split("\n");
+        assertThat(ledgerLines[42]).contains("TX_100042");
+        Object decodedLedger = DocCodec.decode(ledgerEncoded);
+        assertThat(same(ledger, decodedLedger)).isTrue();
+
+        List<Map<String, Object>> users = collapsingUsers(100);
+        String usersEncoded = DocCodec.encodeLegibleKeys(users);
+        String usersHeader = usersEncoded.split("\n")[0];
+        assertThat(usersHeader).isEqualTo("@id,username,email$@corp.com,department");
+
+        Object decodedUsers = DocCodec.decode(usersEncoded);
+        assertThat(same(users, decodedUsers)).isTrue();
+
+        // Also verify on 6-field users
+        String[] depts = {"Engineering", "Sales", "Marketing", "Finance", "Legal"};
+        String[] roles = {"Developer", "Manager", "Analyst", "Lead", "Director"};
+        List<Map<String, Object>> fullUsers = new ArrayList<>();
+        for (int i = 1; i <= 100; i++) {
+            fullUsers.add(obj("id", i, "username", "user_" + i, "email", "employee" + i + "@corp.com",
+                    "department", depts[i % depts.length], "role", roles[i % roles.length], "active", (i % 2 == 0)));
+        }
+        String fullUsersEncoded = DocCodec.encodeLegibleKeys(fullUsers);
+        assertThat(fullUsersEncoded.split("\n")[0]).isEqualTo("@id,username,email$@corp.com,department,role,active");
+        assertThat(DocCodec.encodeLegibleKeys(fullUsers)).isEqualTo(DocCodec.encodeLegible(fullUsers));
+        assertThat(same(fullUsers, DocCodec.decode(fullUsersEncoded))).isTrue();
     }
 }
