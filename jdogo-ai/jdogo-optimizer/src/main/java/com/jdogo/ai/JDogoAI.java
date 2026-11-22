@@ -143,8 +143,19 @@ public final class JDogoAI {
         String optimizedPayload = DocCodec.encodeOptimized(data);
         long tOpt = System.nanoTime() - tOptStart;
         int optRawTokens = ModelTokenizer.countTokensForModel(optimizedPayload, options.model()).tokenCount();
-        boolean hasDict = optimizedPayload.contains("@") && optimizedPayload.indexOf('\n') > 0
-                && optimizedPayload.substring(0, optimizedPayload.indexOf('\n')).indexOf('@', 1) > 0;
+        boolean hasDict = false;
+        boolean hasPrefix = false;
+        try {
+            com.jdogo.core.doc.DocCodec.CompiledSchema schema = com.jdogo.core.doc.DocCodec.compile(data);
+            if (schema != null) {
+                hasDict = schema.hasDict();
+                hasPrefix = schema.hasPrefix();
+            }
+        } catch (Exception ignored) {
+            hasDict = optimizedPayload.contains("@") && optimizedPayload.indexOf('\n') > 0
+                    && optimizedPayload.substring(0, optimizedPayload.indexOf('\n')).indexOf('@', 1) > 0;
+            hasPrefix = optimizedPayload.contains("^");
+        }
         String optInstr = options.includeFormatInstructions() ?
                 (hasDict ? JDOGO_INSTRUCTION_DICT : JDOGO_INSTRUCTION_CONCISE) : "";
         int optInstrTokens = optInstr.isEmpty() ? 0 :
@@ -195,7 +206,7 @@ public final class JDogoAI {
                 }
             }
 
-            AccuracyRiskEstimator.RiskAssessment assessment = AccuracyRiskEstimator.assess(estimatedRowCount, optimizedPayload, options.model());
+            AccuracyRiskEstimator.RiskAssessment assessment = AccuracyRiskEstimator.assess(estimatedRowCount, optimizedPayload, options.model(), hasDict, hasPrefix);
 
             boolean isConservativeAccuracyFirst = options.policy() == OptimizationPolicy.ACCURACY_FIRST
                     || options.objective() == OptimizationObjective.ACCURACY_FIRST;

@@ -15,26 +15,37 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
 
     private final Writer out;
     private final boolean autoFlush;
+    private final boolean rleRepeat;
     private List<String> fieldNames;
     private Object[] prevVals;
+    private DocCodec.Field[] fields;
     private boolean headerWritten = false;
     private long rowCount = 0;
 
     public JDogoStreamWriter(Writer out) {
-        this(out, false);
+        this(out, false, true);
     }
 
     public JDogoStreamWriter(Writer out, boolean autoFlush) {
+        this(out, autoFlush, true);
+    }
+
+    public JDogoStreamWriter(Writer out, boolean autoFlush, boolean rleRepeat) {
         this.out = (out instanceof BufferedWriter bw) ? bw : new BufferedWriter(out, 16384);
         this.autoFlush = autoFlush;
+        this.rleRepeat = rleRepeat;
     }
 
     public JDogoStreamWriter(OutputStream out) {
-        this(new OutputStreamWriter(out, StandardCharsets.UTF_8), false);
+        this(new OutputStreamWriter(out, StandardCharsets.UTF_8), false, true);
     }
 
     public JDogoStreamWriter(OutputStream out, boolean autoFlush) {
-        this(new OutputStreamWriter(out, StandardCharsets.UTF_8), autoFlush);
+        this(new OutputStreamWriter(out, StandardCharsets.UTF_8), autoFlush, true);
+    }
+
+    public JDogoStreamWriter(OutputStream out, boolean autoFlush, boolean rleRepeat) {
+        this(new OutputStreamWriter(out, StandardCharsets.UTF_8), autoFlush, rleRepeat);
     }
 
     public JDogoStreamWriter writeHeader(String... names) throws IOException {
@@ -58,6 +69,10 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
 
     public JDogoStreamWriter writeHeader(DocCodec.CompiledSchema schema) throws IOException {
         if (headerWritten) throw new IllegalStateException("Header has already been written");
+        if (schema == null) throw new IllegalArgumentException("schema must not be null");
+        this.fieldNames = new ArrayList<>(schema.getFieldNames());
+        this.prevVals = new Object[fieldNames.size()];
+        this.fields = schema.fields();
         out.write(schema.getHeader());
         headerWritten = true;
         if (autoFlush) out.flush();
@@ -111,7 +126,7 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
             return;
         }
 
-        if (prevVals != null && colIdx < prevVals.length && prevVals[colIdx] != null && Objects.equals(prevVals[colIdx], v) && isRepeatShorter(v)) {
+        if (rleRepeat && prevVals != null && colIdx < prevVals.length && prevVals[colIdx] != null && Objects.equals(prevVals[colIdx], v) && isRepeatShorter(v)) {
             out.write('^');
             return;
         }
@@ -123,12 +138,7 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         } else if (v instanceof Long l) {
             writeLong(out, l.longValue());
         } else if (v instanceof Double d) {
-            double val = d;
-            if (val == Math.rint(val) && Math.abs(val) < 1e15) {
-                writeLong(out, (long) val);
-            } else {
-                out.write(d.toString());
-            }
+            out.write(d.toString());
         } else if (v instanceof Boolean b) {
             out.write(b ? "true" : "false");
         } else if (v instanceof Float f) {
@@ -137,11 +147,13 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
             writeInt(out, s.intValue());
         } else if (v instanceof Byte b) {
             writeInt(out, b.intValue());
+        } else if (fields != null && colIdx >= 0 && colIdx < fields.length) {
+            out.write(DocCodec.writeLeafCell(fields[colIdx], v));
         } else {
-            out.write(DocCodec.encode(v));
+            out.write(DocCodec.encodeInline(v));
         }
 
-        if (prevVals != null && colIdx < prevVals.length) {
+        if (rleRepeat && prevVals != null && colIdx < prevVals.length) {
             prevVals[colIdx] = v;
         }
     }

@@ -299,4 +299,56 @@ class DocCodecTest {
                     .contains("^");
         }
     }
+
+    @Test
+    void testEncodeStandardNeverEmitsDittoMarks() {
+        List<Map<String, Object>> rows = List.of(
+                obj("id", 1, "department", "Engineering", "role", "Developer", "active", true),
+                obj("id", 2, "department", "Engineering", "role", "Developer", "active", true),
+                obj("id", 3, "department", "Engineering", "role", "Developer", "active", true)
+        );
+
+        String std = DocCodec.encodeStandard(rows);
+        assertThat(std).startsWith("@id,department,role,active\n");
+        assertThat(std).doesNotContain("^");
+        assertThat(std).contains("Engineering");
+        assertThat(std.split("\n")).hasSize(4);
+
+        Object decoded = DocCodec.decode(std);
+        assertThat(decoded).isInstanceOf(List.class);
+        List<?> decodedList = (List<?>) decoded;
+        assertThat(decodedList).hasSize(3);
+    }
+
+    @Test
+    void testEngineRleRepeatDisabled() {
+        List<Map<String, Object>> rows = List.of(
+                obj("id", 1, "status", "ACTIVE"),
+                obj("id", 2, "status", "ACTIVE"),
+                obj("id", 3, "status", "INACTIVE")
+        );
+
+        DocCodec.Engine engineNoRepeat = DocCodec.builder().rleRepeat(false).build();
+        String encodedNoRepeat = engineNoRepeat.encode(rows);
+        assertThat(encodedNoRepeat).doesNotContain("^");
+        assertThat(encodedNoRepeat).contains("1,ACTIVE\n2,ACTIVE\n3,INACTIVE");
+
+        DocCodec.Engine engineWithRepeat = DocCodec.builder().rleRepeat(true).build();
+        String encodedWithRepeat = engineWithRepeat.encode(rows);
+        assertThat(encodedWithRepeat).contains("^");
+    }
+
+    @Test
+    void testEncodeInlineMapsAndLists() {
+        Map<String, Object> map = obj("key", "val", "num", 42);
+        String inlineMap = DocCodec.encodeInline(map);
+        assertThat(inlineMap).doesNotContain("\n");
+        assertThat(inlineMap).doesNotContain("@");
+        assertThat(inlineMap).isEqualTo("{key:val,num:42}");
+
+        List<Object> list = List.of(1, 2, "hello");
+        String inlineList = DocCodec.encodeInline(list);
+        assertThat(inlineList).doesNotContain("\n");
+        assertThat(inlineList).isEqualTo("[1,2,hello]");
+    }
 }
