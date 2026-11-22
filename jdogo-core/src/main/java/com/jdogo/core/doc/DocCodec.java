@@ -87,7 +87,7 @@ public final class DocCodec {
         public Config config() { return config; }
 
         public String encode(Object v) {
-            return DocCodec.encode(v);
+            return DocCodec.encode(v, config.rleRepeat());
         }
 
         public Object decode(String text) {
@@ -156,6 +156,7 @@ public final class DocCodec {
         boolean delta;
         long prev;
         Object prevVal;
+        boolean rleRepeat = true;
 
         Field(String name) {
             this.name = name;
@@ -165,11 +166,17 @@ public final class DocCodec {
     private static final class Opts {
         final boolean nest;
         final boolean opt;
+        final boolean rleRepeat;
         boolean sawNested;
 
         Opts(boolean nest, boolean opt) {
+            this(nest, opt, true);
+        }
+
+        Opts(boolean nest, boolean opt, boolean rleRepeat) {
             this.nest = nest;
             this.opt = opt;
+            this.rleRepeat = rleRepeat;
         }
 
         boolean nest() { return nest; }
@@ -180,30 +187,46 @@ public final class DocCodec {
     // ------------------------------------------------------------------ encode
 
     public static String encode(Object v) {
+        return encode(v, true);
+    }
+
+    public static String encode(Object v, boolean rleRepeat) {
+        if (!rleRepeat) {
+            return encodeOptimized(v, false);
+        }
         if (v instanceof List<?> list && list.size() >= 8 && !list.isEmpty() && list.get(0) instanceof Map<?, ?> firstMap) {
             String fast = tryEncodeWithMemoizedSchema(list, firstMap);
             if (fast != null) return fast;
         }
-        return encodeOptimized(v);
+        return encodeOptimized(v, true);
     }
 
     /**
      * Standard baseline JDogo encoding: schema-hoisted tabular representation
-     * WITHOUT value-level transforms (no dictionary, no deltas, no prefix hoisting).
+     * WITHOUT value-level transforms (no dictionary, no deltas, no prefix hoisting, no ditto marks).
      */
     public static String encodeStandard(Object v) {
-        String res = encodeWith(v, new Opts(false, false));
+        String res = encodeWith(v, new Opts(false, false, false));
         if (res != null) return res;
         return encodeInlineTop(v);
     }
 
+    public static String encodeInline(Object v) {
+        StringBuilder sb = new StringBuilder();
+        writeInline(sb, v, false, false);
+        return sb.toString();
+    }
 
     public static String encodeOptimized(Object v) {
-        Opts first = new Opts(true, true);
+        return encodeOptimized(v, true);
+    }
+
+    public static String encodeOptimized(Object v, boolean rleRepeat) {
+        Opts first = new Opts(true, true, rleRepeat);
         String best = encodeWith(v, first);
         if (best != null && first.sawNested) {
             // nested shapes are usually a win, but a flat table with inline children can be shorter
-            String flat = encodeWith(v, new Opts(false, true));
+            String flat = encodeWith(v, new Opts(false, true, rleRepeat));
             if (flat != null && flat.length() < best.length()) best = flat;
         }
         if (best == null || best.length() < 256) {
@@ -367,8 +390,8 @@ public final class DocCodec {
      */
     public static List<String[]> stages(Object v) {
         List<String[]> out = new ArrayList<>();
-        String flat = encodeWith(v, new Opts(false, false));
-        String nested = encodeWith(v, new Opts(true, false));
+        String flat = encodeWith(v, new Opts(false, false, true));
+        String nested = encodeWith(v, new Opts(true, false, true));
         String full = encode(v);
         String prev = null;
         String[][] cand = {{"flat", "Header + rows", flat}, {"nested", "+ Child structure in header", nested}, {"values", "+ Value transforms", full}};
@@ -380,6 +403,12 @@ public final class DocCodec {
         }
         if (out.isEmpty() || !out.get(out.size() - 1)[2].equals(full)) out.add(new String[]{"values", "Final", full});
         return out;
+    }
+
+    public static String writeLeafCell(Field f, Object v) {
+        StringBuilder sb = new StringBuilder();
+        writeLeaf(sb, f, v, false);
+        return sb.toString();
     }
 
     private static String encodeInlineTop(Object v) {
@@ -527,7 +556,7 @@ public final class DocCodec {
                     Object v = vals[i];
                     if (started) sb.append(',');
                     started = true;
-                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                    if (f.rleRepeat && f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
                         sb.append('^');
                     } else {
                         writeLeaf(sb, f, v, false);
@@ -541,7 +570,7 @@ public final class DocCodec {
                     if (f.kind == CONST) continue;
                     if (started) sb.append(',');
                     started = true;
-                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                    if (f.rleRepeat && f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
                         sb.append('^');
                     } else {
                         writeLeaf(sb, f, v, false);
@@ -556,7 +585,7 @@ public final class DocCodec {
                     if (v == null && !m.containsKey(f.name)) continue;
                     if (started) sb.append(',');
                     started = true;
-                    if (f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
+                    if (f.rleRepeat && f.kind == ANY && f.prevVal != null && (f.prevVal == v || f.prevVal.equals(v)) && isRepeatShorter(v)) {
                         sb.append('^');
                     } else {
                         writeLeaf(sb, f, v, false);
@@ -701,6 +730,7 @@ public final class DocCodec {
         for (int k = 0; k < nKeys; k++) {
             Field f = buildField(keys.get(k), cols.get(k), o);
             if (f == null) f = new Field(keys.get(k));
+            f.rleRepeat = o.rleRepeat;
             if (f.kind == CONST && sampleRows < nMaps) {
                 Object cVal = f.constVal;
                 String kName = keys.get(k);
@@ -775,6 +805,16 @@ public final class DocCodec {
             return headerPrefix;
         }
 
+        public Field[] fields() {
+            return fields.clone();
+        }
+
+        public List<String> getFieldNames() {
+            List<String> names = new ArrayList<>(nFields);
+            for (Field f : fields) names.add(f.name);
+            return names;
+        }
+
         @SuppressWarnings("unchecked")
         public String encode(Object v) {
             if (!(v instanceof List<?> list)) return DocCodec.encode(v);
@@ -805,22 +845,28 @@ public final class DocCodec {
         }
 
         public boolean hasConst() {
-            for (Field f : fields) {
-                if (f.kind == CONST) return true;
-            }
-            return false;
+            return hasKind(fields, CONST);
         }
 
         public boolean hasDict() {
-            for (Field f : fields) {
-                if (f.kind == DICT) return true;
-            }
-            return false;
+            return hasKind(fields, DICT);
+        }
+
+        public boolean hasPrefix() {
+            return hasKind(fields, PREFIX);
         }
 
         public boolean hasDelta() {
-            for (Field f : fields) {
-                if (f.kind == DELTA) return true;
+            return hasKind(fields, DELTA);
+        }
+
+        private boolean hasKind(Field[] fs, int kind) {
+            for (Field f : fs) {
+                if (f.kind == kind) return true;
+                if (f.sub != null) {
+                    Field[] sub = f.sub.toArray(new Field[0]);
+                    if (hasKind(sub, kind)) return true;
+                }
             }
             return false;
         }
@@ -931,7 +977,7 @@ public final class DocCodec {
         }
         KeyShape shape = unionKeyShape(maps);
         if (shape == null || shape.keys.isEmpty() || !shape.uniform) return null;
-        List<Field> fields = buildFields(maps, new Opts(true, true), shape);
+        List<Field> fields = buildFields(maps, new Opts(true, true, true), shape);
         if (fields == null || cellCount(fields) == 0) return null;
         return new CompiledSchema("@", fields);
     }
@@ -1298,11 +1344,11 @@ public final class DocCodec {
                     if (started) sb.append(',');
                     started = true;
                     if (v == ABSENT) break;
-                    if (!inWrap && f.kind == ANY && f.prevVal != null && Objects.equals(f.prevVal, v) && isRepeatShorter(v)) {
+                    if (f.rleRepeat && !inWrap && f.kind == ANY && f.prevVal != null && Objects.equals(f.prevVal, v) && isRepeatShorter(v)) {
                         sb.append('^');
                     } else {
                         writeLeaf(sb, f, v, inWrap);
-                        f.prevVal = v;
+                        if (f.rleRepeat) f.prevVal = v;
                     }
                 }
             }
@@ -1355,12 +1401,7 @@ public final class DocCodec {
         if (v instanceof Integer i) { sb.append(i.intValue()); return; }
         if (v instanceof Long l) { sb.append(l.longValue()); return; }
         if (v instanceof Double d) {
-            double val = d;
-            if (val == Math.rint(val) && Math.abs(val) < 1e15) {
-                sb.append((long) val);
-            } else {
-                DocEscaper.appendNumToken(sb, d);
-            }
+            sb.append(d.toString());
             return;
         }
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
@@ -1375,8 +1416,7 @@ public final class DocCodec {
             for (int i = 0; i < arr.length; i++) {
                 if (i > 0) sb.append(',');
                 double d = arr[i];
-                if (d == Math.rint(d) && Math.abs(d) < 1e15) sb.append((long) d);
-                else DocEscaper.appendNumToken(sb, d);
+                sb.append(d);
             }
             sb.append(']');
             return;

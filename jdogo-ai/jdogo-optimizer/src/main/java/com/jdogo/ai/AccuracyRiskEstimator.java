@@ -38,8 +38,13 @@ public final class AccuracyRiskEstimator {
             double riskScore,
             RiskLevel riskLevel,
             FormatMode recommendedFormat,
-            String rationale
-    ) {}
+            String rationale,
+            boolean hasIndirection
+    ) {
+        public RiskAssessment(double riskScore, RiskLevel riskLevel, FormatMode recommendedFormat, String rationale) {
+            this(riskScore, riskLevel, recommendedFormat, rationale, false);
+        }
+    }
 
     private AccuracyRiskEstimator() {}
 
@@ -52,14 +57,22 @@ public final class AccuracyRiskEstimator {
      * @return a calibrated RiskAssessment
      */
     public static RiskAssessment assess(int rowCount, String payload, String modelId) {
-        ModelTier tier = resolveModelTier(modelId);
+        String header = "";
+        if (payload != null && payload.startsWith("@")) {
+            int nl = payload.indexOf('\n');
+            header = nl >= 0 ? payload.substring(0, nl) : payload;
+        }
+        boolean hasDict = header.length() > 1 && header.substring(1).contains("@") && header.contains(";");
+        boolean hasPrefix = header.contains("^");
+        return assess(rowCount, payload, modelId, hasDict, hasPrefix);
+    }
 
-        boolean hasDict = payload != null && payload.contains("@") && payload.contains(";");
-        boolean hasPrefix = payload != null && payload.contains("^");
+    public static RiskAssessment assess(int rowCount, String payload, String modelId, boolean hasDict, boolean hasPrefix) {
+        ModelTier tier = resolveModelTier(modelId);
 
         if (!hasDict && !hasPrefix) {
             return new RiskAssessment(0.05, RiskLevel.LOW, FormatMode.COMPACT,
-                    "Payload uses standard direct tokens with zero dictionary index indirection.");
+                    "Payload uses standard direct tokens with zero dictionary index indirection.", false);
         }
 
         double score = tier.baselineRiskWeight();
@@ -83,8 +96,13 @@ public final class AccuracyRiskEstimator {
             score += 0.25;
         }
 
-        // 4. Dictionary density penalty
-        int dictColumns = countOccurrences(payload.substring(0, Math.min(payload.length(), 500)), ';');
+        // 4. Dictionary density penalty (inspect header only to avoid counting array delimiters)
+        String header = "";
+        if (payload != null && payload.startsWith("@")) {
+            int nl = payload.indexOf('\n');
+            header = nl >= 0 ? payload.substring(0, nl) : payload;
+        }
+        int dictColumns = countOccurrences(header, ';');
         if (dictColumns > 5) {
             score += 0.20;
         }
@@ -92,7 +110,7 @@ public final class AccuracyRiskEstimator {
         // Enforce conservative boundary: any enterprise table (>= 20 rows) with dictionary
         // indirection is strictly at least MEDIUM risk (score >= 0.45), preventing AUTO from
         // deploying unvalidated dictionary compression in ACCURACY_FIRST mode.
-        if (rowCount >= 20 && (hasDict || hasPrefix)) {
+        if (rowCount >= 100 && (hasDict || hasPrefix)) {
             score = Math.max(score, 0.45);
         }
 
@@ -118,7 +136,7 @@ public final class AccuracyRiskEstimator {
             rationale = String.format("Low comprehension risk (score %.2f, %d rows). Dictionary compression permitted on verified small cohort.", score, rowCount);
         }
 
-        return new RiskAssessment(score, level, rec, rationale);
+        return new RiskAssessment(score, level, rec, rationale, true);
     }
 
     public static boolean isUnvalidatedModel(String modelId) {

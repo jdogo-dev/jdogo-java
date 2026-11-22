@@ -60,7 +60,7 @@ public class JsonFormatCodec implements FormatCodec {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (i++ > 0) writer.write(",");
                 writer.write("\"");
-                writer.write(StringEscapeUtils.escape(String.valueOf(entry.getKey())));
+                writer.write(escapeJson(String.valueOf(entry.getKey())));
                 writer.write("\":");
                 encode(entry.getValue(), writer, config);
             }
@@ -74,7 +74,7 @@ public class JsonFormatCodec implements FormatCodec {
                 if (val == null && !config.isPreserveNullFields()) continue;
                 if (i++ > 0) writer.write(",");
                 writer.write("\"");
-                writer.write(prop.name());
+                writer.write(escapeJson(prop.name()));
                 writer.write("\":");
                 encode(val, writer, config);
             }
@@ -87,9 +87,34 @@ public class JsonFormatCodec implements FormatCodec {
             writer.write(value.toString());
         } else {
             writer.write("\"");
-            writer.write(StringEscapeUtils.escape(BuiltInCodecs.formatScalar(value)));
+            writer.write(escapeJson(BuiltInCodecs.formatScalar(value)));
             writer.write("\"");
         }
+    }
+
+    public static String escapeJson(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 32 || c == 127) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
     }
 
     @Override
