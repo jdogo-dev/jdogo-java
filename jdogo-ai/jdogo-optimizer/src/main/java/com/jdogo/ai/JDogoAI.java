@@ -29,6 +29,48 @@ public final class JDogoAI {
             "The following data is formatted in JDogo (compact tabular format): '@' specifies column headers, " +
             "rows are newline-separated, and '~' represents null.";
 
+    /**
+     * Plain-language instruction that explains only the header features the payload actually uses.
+     * Live traces showed reasoning models spending hundreds of tokens decoding the terse
+     * "^P prefix, $S suffix" line and misaligning columns when a constant column ("col=V")
+     * was present but unexplained.
+     */
+    public static String instructionFor(String payload) {
+        if (payload == null || payload.isEmpty() || payload.charAt(0) != '@') return JDOGO_INSTRUCTION_CONCISE;
+        int nl = payload.indexOf('\n');
+        String header = nl < 0 ? payload.substring(1) : payload.substring(1, nl);
+        String body = nl < 0 ? "" : payload.substring(nl + 1);
+        if (header.contains(";") || header.contains("+")) {
+            return header.contains(";") ? JDOGO_INSTRUCTION_DICT : JDOGO_INSTRUCTION_CONCISE;
+        }
+        boolean keyed = header.startsWith("{}");
+        boolean objCol = false, listCol = false;
+        if (keyed) header = header.substring(2);
+        if (header.contains("[]{")) listCol = true;
+        if (header.replace("[]{", "").contains("{")) objCol = true;
+        boolean constCol = false, pfx = false, sfx = false;
+        for (String spec : header.replaceAll("[\\[\\]{}]", ",").split(",")) {
+            int eq = spec.indexOf('='), car = spec.indexOf('^'), dol = spec.indexOf('$');
+            int nameEnd = spec.length();
+            for (int i : new int[]{eq, car, dol}) if (i >= 0 && i < nameEnd) nameEnd = i;
+            if (nameEnd == eq && eq >= 0) constCol = true;
+            if (car >= 0 && (eq < 0 || car < eq)) pfx = true;
+            if (dol >= 0 && (eq < 0 || dol < eq)) sfx = true;
+        }
+        boolean nulls = body.startsWith("~,") || body.contains(",~,") || body.contains(",~\n")
+                || body.contains("\n~,") || body.endsWith(",~");
+        StringBuilder sb = new StringBuilder("Data is a CSV table: the first line (after '@') names the columns, then one row per line.");
+        if (keyed) sb.append(" '@{}': each row starts with its key name.");
+        if (objCol) sb.append(" 'col{a,b}': the object's fields a, b fill that many cells in the row.");
+        if (listCol) sb.append(" 'col[]{a,b}': a list in [ ], items separated by ';', each item's a, b separated by ','.");
+        if (constCol) sb.append(" 'col=V' means every row has value V; that column is not repeated in the rows.");
+        if (pfx && sfx) sb.append(" 'col^P' / 'col$S': add P before / S after every value of that column.");
+        else if (pfx) sb.append(" 'col^P': add P before every value of that column.");
+        else if (sfx) sb.append(" 'col$S': add S after every value of that column.");
+        if (nulls) sb.append(" '~' is null.");
+        return sb.toString();
+    }
+
     public static final String TOON_INSTRUCTION =
             "The following data is formatted in TOON format.";
 
@@ -129,7 +171,8 @@ public final class JDogoAI {
         String standardPayload = DocCodec.encodeStandard(data);
         long tStandard = System.nanoTime() - startNs;
         int standardRawTokens = ModelTokenizer.countTokensForModel(standardPayload, options.model()).tokenCount();
-        String standardInstr = options.includeFormatInstructions() ? JDOGO_INSTRUCTION_CONCISE : "";
+        String standardInstr = options.includeFormatInstructions()
+                ? (options.mode() == OptimizationMode.AUTO ? instructionFor(standardPayload) : JDOGO_INSTRUCTION_CONCISE) : "";
         int standardInstrTokens = standardInstr.isEmpty() ? 0 :
                 ModelTokenizer.countTokensForModel(standardInstr, options.model()).tokenCount();
         candidateMetrics.put("JDOGO_STANDARD", new OptimizationResult.CandidateMetric(
@@ -150,6 +193,21 @@ public final class JDogoAI {
                 "JDOGO_LEGIBLE", legibleRawTokens, legibleInstrTokens,
                 legibleRawTokens + legibleInstrTokens,
                 legiblePayload.getBytes(StandardCharsets.UTF_8).length, tLegible
+        ));
+
+        // Candidate B2: JDogo Legible-Keys (Legible, but identifier columns keep their full values).
+        // AUTO uses this one: stripping key prefixes (TX_100042 -> 100042) cost lookup accuracy in live runs.
+        long tKeysStart = System.nanoTime();
+        String legibleKeysPayload = DocCodec.encodeLegibleKeys(data);
+        long tKeys = System.nanoTime() - tKeysStart;
+        int legibleKeysRawTokens = ModelTokenizer.countTokensForModel(legibleKeysPayload, options.model()).tokenCount();
+        String legibleKeysInstr = options.includeFormatInstructions() ? instructionFor(legibleKeysPayload) : "";
+        int legibleKeysInstrTokens = legibleKeysInstr.isEmpty() ? 0 :
+                ModelTokenizer.countTokensForModel(legibleKeysInstr, options.model()).tokenCount();
+        candidateMetrics.put("JDOGO_LEGIBLE_KEYS", new OptimizationResult.CandidateMetric(
+                "JDOGO_LEGIBLE_KEYS", legibleKeysRawTokens, legibleKeysInstrTokens,
+                legibleKeysRawTokens + legibleKeysInstrTokens,
+                legibleKeysPayload.getBytes(StandardCharsets.UTF_8).length, tKeys
         ));
 
         // Candidate C: JDogo Optimized (calibrated dictionary, delta, and leaf optimization)
@@ -243,7 +301,7 @@ public final class JDogoAI {
             );
 
             int totalStandard = standardRawTokens + standardInstrTokens;
-            int totalLegible = legibleRawTokens + legibleInstrTokens;
+            int totalLegible = legibleKeysRawTokens + legibleKeysInstrTokens;
             int totalOpt = optRawTokens + optInstrTokens;
 
             // Efficiency Invariant: Never select Optimized if total prompt tokens are >= Legible/Standard Columnar
@@ -251,13 +309,13 @@ public final class JDogoAI {
 
             if (options.objective() == OptimizationObjective.MAX_THROUGHPUT || accuracyRisk || !optMoreEfficient) {
                 // In MAX_THROUGHPUT, conservative ACCURACY_FIRST, or when dictionary declarations negate token savings:
-                // Guarantee direct token comprehension via Legible Columnar JDogo (~30-50% token reduction, zero index confusion)
+                // Use key-preserving Legible JDogo: affix/constant hoisting on non-key columns, identifiers kept verbatim
                 if (totalLegible <= totalStandard) {
-                    selectedPayload = legiblePayload;
-                    selectedInstr = legibleInstr;
-                    selectedRawTokens = legibleRawTokens;
-                    selectedInstrTokens = legibleInstrTokens;
-                    strategyName = "JDOGO_LEGIBLE";
+                    selectedPayload = legibleKeysPayload;
+                    selectedInstr = legibleKeysInstr;
+                    selectedRawTokens = legibleKeysRawTokens;
+                    selectedInstrTokens = legibleKeysInstrTokens;
+                    strategyName = "JDOGO_LEGIBLE_KEYS";
                 } else {
                     selectedPayload = standardPayload;
                     selectedInstr = standardInstr;

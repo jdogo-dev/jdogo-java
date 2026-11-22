@@ -504,10 +504,12 @@ class DocCodecTest {
 
         String ledgerEncoded = DocCodec.encodeLegibleKeys(ledger);
         String ledgerHeader = ledgerEncoded.split("\n")[0];
-        assertThat(ledgerHeader).isEqualTo("@tx_id,account_from^ACC_,account_to^ACC_,amount,status");
+        // account_from/account_to are code-like references (ACC_17): hoisting ACC_ would leave bare
+        // numbers, which made Gemini count "from ACC_1" rows in both account columns (8 instead of 4).
+        assertThat(ledgerHeader).isEqualTo("@tx_id,account_from,account_to,amount,status");
 
         String[] ledgerLines = ledgerEncoded.split("\n");
-        assertThat(ledgerLines[42]).contains("TX_100042");
+        assertThat(ledgerLines[42]).startsWith("TX_100042,ACC_17,ACC_24,");
         Object decodedLedger = DocCodec.decode(ledgerEncoded);
         assertThat(same(ledger, decodedLedger)).isTrue();
 
@@ -531,5 +533,78 @@ class DocCodecTest {
         assertThat(fullUsersEncoded.split("\n")[0]).isEqualTo("@id,username,email$@corp.com,department,role,active");
         assertThat(DocCodec.encodeLegibleKeys(fullUsers)).isEqualTo(DocCodec.encodeLegible(fullUsers));
         assertThat(same(fullUsers, DocCodec.decode(fullUsersEncoded))).isTrue();
+    }
+
+    @Test
+    void legibleKeysKeepsCodeLikeValuesButStillHoistsReadableSuffixes() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 40; i++) {
+            String[] names = {"alice", "bob", "chen", "dana", "eli"};
+            rows.add(obj("customer", "CUST_" + (i % 9), "email", names[i % 5] + "." + i + "@acme.io", "n", i));
+        }
+        String enc = DocCodec.encodeLegibleKeys(rows);
+        assertThat(enc.split("\n")[0]).isEqualTo("@customer,email$@acme.io,n");
+        assertThat(enc.split("\n")[1]).isEqualTo("CUST_1,bob.1,1");
+        assertThat(same(rows, DocCodec.decode(enc))).isTrue();
+        // plain Legible keeps its old behaviour for comparison runs
+        assertThat(DocCodec.encodeLegible(rows).split("\n")[0]).startsWith("@customer^CUST_");
+    }
+
+    @Test
+    void legibleKeysWritesWholeNumberDecimalsAsIntegers() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 10; i++) rows.add(obj("sku", "SKU-" + i, "price", i % 2 == 0 ? i * 5.0 : i * 5.0 + 0.5));
+        String enc = DocCodec.encodeLegibleKeys(rows);
+        assertThat(enc.split("\n")[1]).isEqualTo("SKU-1,5.5");
+        assertThat(enc.split("\n")[2]).isEqualTo("SKU-2,10");
+        assertThat(DocCodec.encodeLegible(rows).split("\n")[2]).endsWith(",10.0");
+        List<?> back = (List<?>) DocCodec.decode(enc);
+        for (int i = 0; i < rows.size(); i++) {
+            double expected = ((Number) rows.get(i).get("price")).doubleValue();
+            double actual = ((Number) ((Map<?, ?>) back.get(i)).get("price")).doubleValue();
+            assertThat(actual).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void sparseRowsWithOptionalFieldsInDifferentSubsetsStayATable() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        rows.add(obj("id", "E1", "page", "home", "device", "web"));
+        rows.add(obj("id", "E2", "user", "U7", "referrer", "ads", "country", "JP"));
+        rows.add(obj("id", "E3", "page", "cart", "referrer", "mail"));
+        rows.add(obj("id", "E4", "country", "DE"));
+        for (String enc : List.of(DocCodec.encodeStandard(rows), DocCodec.encodeLegibleKeys(rows))) {
+            assertThat(enc).startsWith("@id,");
+            assertThat(enc.split("\n")).hasSize(5);
+            assertThat(same(rows, DocCodec.decode(enc))).isTrue();
+        }
+    }
+
+    @Test
+    void conflictingKeyOrderStillFallsBackAndRoundTrips() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        rows.add(obj("a", 1, "b", 2));
+        rows.add(obj("b", 3, "a", 4));
+        String enc = DocCodec.encodeStandard(rows);
+        Object back = DocCodec.decode(enc);
+        assertThat(back).isEqualTo(rows);
+    }
+
+    @Test
+    void legibleKeysUsesNestedHeadersForObjectsAndListsInRows() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 30; i++) {
+            List<Object> items = new ArrayList<>();
+            for (int j = 0; j <= i % 3; j++) items.add(obj("sku", "SKU-" + (1000 + j + i), "qty", j + 1));
+            rows.add(obj("order_id", "ORD-" + (5000 + i), "customer", obj("customer_id", "CUST_" + (i % 7), "city", "Paris"),
+                    "items", items));
+        }
+        String enc = DocCodec.encodeLegibleKeys(rows);
+        String header = enc.split("\n")[0];
+        assertThat(header).contains("customer{").contains("items[]{sku,qty}");
+        assertThat(enc.split("\n")[1]).startsWith("ORD-5001,CUST_1,");
+        assertThat(enc).contains("SKU-1001");
+        assertThat(same(rows, DocCodec.decode(enc))).isTrue();
+        assertThat(enc.length()).isLessThan(DocCodec.encodeStandard(rows).length());
     }
 }

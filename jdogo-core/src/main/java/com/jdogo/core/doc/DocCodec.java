@@ -158,6 +158,8 @@ public final class DocCodec {
         long prev;
         Object prevVal;
         boolean rleRepeat = true;
+        /** Key-preserving mode: write integral doubles (5.0) as plain integers (5). */
+        boolean trimIntegral;
 
         Field(String name) {
             this.name = name;
@@ -244,7 +246,17 @@ public final class DocCodec {
      * but never strips prefixes or suffixes from identifier columns.
      */
     public static String encodeLegibleKeys(Object v) {
-        String res = encodeWith(v, new Opts(false, true, false, false, false, true, true));
+        // Try nested headers (col{a,b}, col[]{a,b}) first: for rows that contain objects or lists of
+        // objects they remove the repeated inner key names. Keep them only when they are shorter.
+        Opts nested = new Opts(true, true, false, false, false, true, true);
+        String res = encodeWith(v, nested);
+        if (res != null && nested.sawNested) {
+            String flat = encodeWith(v, new Opts(false, true, false, false, false, true, true));
+            if (flat != null && flat.length() <= res.length()) res = flat;
+        } else if (res == null || !nested.sawNested) {
+            String flat = encodeWith(v, new Opts(false, true, false, false, false, true, true));
+            if (flat != null) res = flat;
+        }
         if (res != null) return res;
         return encodeInlineTop(v);
     }
@@ -691,27 +703,38 @@ public final class DocCodec {
             if (matches) return new KeyShape(u, true);
         }
 
-        List<String> u = new ArrayList<>();
-        Map<String, Integer> seenSet = new HashMap<>();
+        // Merge every row's key order into one column order (topological sort of "a comes before b"
+        // constraints, ties broken by first appearance). The old greedy insertion reported false
+        // conflicts whenever optional fields appeared in different subsets, which pushed sparse
+        // arrays out of table form. A genuine cycle (rows disagree on order) still returns null.
+        Map<String, Integer> firstSeen = new LinkedHashMap<>();
+        Map<String, Set<String>> succ = new HashMap<>();
+        Map<String, Integer> indeg = new HashMap<>();
         for (Map<?, ?> m : maps) {
-            int last = -1;
+            String prev = null;
             for (Object ko : m.keySet()) {
-                String k = (String) ko;
-                Integer idx = seenSet.get(k);
-                if (idx != null) {
-                    if (idx <= last) return null; // key order conflict
-                    last = idx;
-                } else if (last + 1 == u.size()) {
-                    u.add(k);
-                    last = u.size() - 1;
-                    seenSet.put(k, last);
-                } else {
-                    u.add(last + 1, k);
-                    last = last + 1;
-                    for (int i = last; i < u.size(); i++) seenSet.put(u.get(i), i);
+                if (!(ko instanceof String k)) return null;
+                if (!firstSeen.containsKey(k)) {
+                    firstSeen.put(k, firstSeen.size());
+                    indeg.put(k, 0);
                 }
+                if (prev != null && succ.computeIfAbsent(prev, x -> new HashSet<>()).add(k)) {
+                    indeg.merge(k, 1, Integer::sum);
+                }
+                prev = k;
             }
         }
+        PriorityQueue<String> ready = new PriorityQueue<>(Comparator.comparingInt(firstSeen::get));
+        for (Map.Entry<String, Integer> e : indeg.entrySet()) if (e.getValue() == 0) ready.add(e.getKey());
+        List<String> u = new ArrayList<>(firstSeen.size());
+        while (!ready.isEmpty()) {
+            String k = ready.poll();
+            u.add(k);
+            for (String nx : succ.getOrDefault(k, Collections.emptySet())) {
+                if (indeg.merge(nx, -1, Integer::sum) == 0) ready.add(nx);
+            }
+        }
+        if (u.size() != firstSeen.size()) return null; // key order conflict
         return new KeyShape(u, false);
     }
 
@@ -1280,6 +1303,7 @@ public final class DocCodec {
     }
 
     private static void optimizeLeaf(Field f, List<Object> vals, Opts o, boolean isFirstColumn) {
+        f.trimIntegral = o.preserveKeys;
         Object first = vals.get(0);
         boolean allEq = true;
         for (Object v : vals) if (!Objects.equals(first, v)) { allEq = false; break; }
@@ -1321,6 +1345,19 @@ public final class DocCodec {
         boolean isIdent = o.preserveKeys && isIdentifierColumn(f.name, vals, isFirstColumn);
         String pfx = (o.allowAffine && !isIdent) ? snapPrefix(vals) : "";
         String sfx = (o.allowAffine && !isIdent) ? snapSuffix(vals, pfx.length()) : "";
+        if (o.preserveKeys && (!pfx.isEmpty() || !sfx.isEmpty()) && strippingLeavesBareNumbers(vals, pfx, sfx)) {
+            // Code-like values (ACC_1, CUST_11, TX_100042) are what questions quote back; reducing
+            // them to bare numbers made models match the wrong column or answer without the prefix.
+            // Fall back to the suffix alone (employee1@corp.com -> employee1), then the prefix alone.
+            if (!sfx.isEmpty() && !strippingLeavesBareNumbers(vals, "", sfx)) {
+                pfx = "";
+            } else if (!pfx.isEmpty() && !sfx.isEmpty() && !strippingLeavesBareNumbers(vals, pfx, "")) {
+                sfx = "";
+            } else {
+                pfx = "";
+                sfx = "";
+            }
+        }
 
         boolean canDict = o.allowDict && n >= 4 && distinctSet.size() <= 99 && distinctSet.size() * 2 <= n;
         boolean canPrefix = o.allowAffine && !isIdent && n >= 3 && (pfx.length() >= 2 || sfx.length() >= 2);
@@ -1379,6 +1416,30 @@ public final class DocCodec {
             f.suffix = sfx.isEmpty() ? null : sfx;
             f.delta = prefixDelta;
         }
+    }
+
+    /** True when removing the affixes would leave a bare number in at least half of the non-null cells. */
+    static boolean strippingLeavesBareNumbers(List<?> vals, String pfx, String sfx) {
+        int nonNull = 0, numeric = 0;
+        for (Object v : vals) {
+            if (!(v instanceof String s)) continue;
+            nonNull++;
+            if (s.length() < pfx.length() + sfx.length()) continue;
+            String inner = s.substring(pfx.length(), s.length() - sfx.length());
+            if (isBareNumber(inner)) numeric++;
+        }
+        return nonNull > 0 && numeric * 2 >= nonNull;
+    }
+
+    private static boolean isBareNumber(String s) {
+        if (s.isEmpty()) return false;
+        boolean digit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') digit = true;
+            else if (!(c == '.' || c == '-' || c == '+')) return false;
+        }
+        return digit;
     }
 
     private static long[] deltas(List<Object> vals, long start) {
@@ -1616,7 +1677,13 @@ public final class DocCodec {
                 sb.append(cur - f.prev);
                 f.prev = cur;
             }
-            default -> writeInline(sb, v, inWrap, false);
+            default -> {
+                if (f.trimIntegral && v instanceof Double d && d == Math.rint(d) && Math.abs(d) < 1e15 && !(d == 0 && 1 / d < 0)) {
+                    sb.append(d.longValue());
+                } else {
+                    writeInline(sb, v, inWrap, false);
+                }
+            }
         }
     }
 
