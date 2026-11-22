@@ -113,8 +113,9 @@ public class JDogoAITest {
 
         String question = "Find the user where id is 77. What is their department? Respond with only the department name.";
         String canonicalStandardPayload = com.jdogo.core.doc.DocCodec.encodeStandard(list);
-        String canonicalLegiblePayload = com.jdogo.core.doc.DocCodec.encodeLegible(list);
-        String expectedLegiblePrompt = JDogoAI.JDOGO_INSTRUCTION_CONCISE + "\n\n" + question + "\n\nData:\n" + canonicalLegiblePayload;
+        // AUTO now ships the key-preserving payload with an instruction that explains only the header features used.
+        String canonicalLegiblePayload = com.jdogo.core.doc.DocCodec.encodeLegibleKeys(list);
+        String expectedLegiblePrompt = JDogoAI.instructionFor(canonicalLegiblePayload) + "\n\n" + question + "\n\nData:\n" + canonicalLegiblePayload;
 
         // Verify FORCE_JDOGO_STANDARD
         OptimizationResult forceStd = JDogoAI.optimize(list, OptimizationOptions.builder()
@@ -146,5 +147,43 @@ public class JDogoAITest {
             assertFalse(header.contains("+"), "Legible payload header must not contain delta declarations ('+')");
         }
     }
-}
 
+    @Test
+    public void autoKeepsIdentifierValuesVerbatim() {
+        List<Map<String, Object>> ledger = new ArrayList<>();
+        String[] st = {"SETTLED", "FLAGGED", "FAILED", "AUDITED", "PENDING"};
+        for (int i = 1; i <= 100; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("tx_id", "TX_" + (100000 + i));
+            m.put("account_from", "ACC_" + i);
+            m.put("account_to", "ACC_" + (i + 7));
+            m.put("amount", i * 100 + 0.5);
+            m.put("status", st[(i - 1) % 5]);
+            ledger.add(m);
+        }
+        for (String modelId : List.of("openai/gpt-4o-mini", "google/gemini-2.5-flash", "mistralai/mistral-large-4-0")) {
+            OptimizationResult res = JDogoAI.optimize(ledger, OptimizationOptions.builder()
+                    .model(modelId)
+                    .policy(OptimizationPolicy.ACCURACY_FIRST)
+                    .build());
+            assertTrue(res.explanation().contains("JDOGO_LEGIBLE_KEYS"), res.explanation());
+            assertEquals(com.jdogo.core.doc.DocCodec.encodeLegibleKeys(ledger), res.rawPayload());
+            assertTrue(res.rawPayload().contains("\nTX_100042,"), "key column must keep its TX_ prefix");
+            assertTrue(res.rawPayload().startsWith("@tx_id,account_from,account_to,amount,status\nTX_100001,ACC_1,ACC_8,"), res.rawPayload().substring(0, 60));
+            assertTrue(res.formatPrompt("Q").startsWith(JDogoAI.instructionFor(res.rawPayload()) + "\n\nQ"));
+        }
+    }
+
+    @Test
+    public void instructionDescribesOnlyTheFeaturesInTheHeader() {
+        String plain = JDogoAI.instructionFor("@id,name\n1,a\n2,b");
+        assertFalse(plain.contains("^") || plain.contains("$") || plain.contains("~") || plain.contains("col=V"), plain);
+        String rich = JDogoAI.instructionFor("@sku,warehouse=WH-EAST,email$@acme.io,code^SKU-\nA,b,1\nB,~,2");
+        assertTrue(rich.contains("'col=V'"), rich);
+        assertTrue(rich.contains("'col^P' / 'col$S'"), rich);
+        assertTrue(rich.contains("'~' is null"), rich);
+        String nested = JDogoAI.instructionFor("@order_id,customer{id,city},items[]{sku,qty}\nO1,C1,Paris,[S1,1;S2,2]");
+        assertTrue(nested.contains("'col{a,b}'") && nested.contains("'col[]{a,b}'"), nested);
+        assertEquals(JDogoAI.JDOGO_INSTRUCTION_DICT, JDogoAI.instructionFor("@status@A;B\n0\n1"));
+    }
+}
