@@ -171,23 +171,29 @@ public final class DocCodec {
         final boolean allowDict;
         final boolean allowDelta;
         final boolean allowAffine;
+        final boolean preserveKeys;
         boolean sawNested;
 
         Opts(boolean nest, boolean opt) {
-            this(nest, opt, true, true, true, true);
+            this(nest, opt, true, true, true, true, false);
         }
 
         Opts(boolean nest, boolean opt, boolean rleRepeat) {
-            this(nest, opt, rleRepeat, opt, opt, opt);
+            this(nest, opt, rleRepeat, opt, opt, opt, false);
         }
 
         Opts(boolean nest, boolean opt, boolean rleRepeat, boolean allowDict, boolean allowDelta, boolean allowAffine) {
+            this(nest, opt, rleRepeat, allowDict, allowDelta, allowAffine, false);
+        }
+
+        Opts(boolean nest, boolean opt, boolean rleRepeat, boolean allowDict, boolean allowDelta, boolean allowAffine, boolean preserveKeys) {
             this.nest = nest;
             this.opt = opt;
             this.rleRepeat = rleRepeat;
             this.allowDict = allowDict;
             this.allowDelta = allowDelta;
             this.allowAffine = allowAffine;
+            this.preserveKeys = preserveKeys;
         }
 
         boolean nest() { return nest; }
@@ -229,6 +235,16 @@ public final class DocCodec {
      */
     public static String encodeLegible(Object v) {
         String res = encodeWith(v, new Opts(false, true, false, false, false, true));
+        if (res != null) return res;
+        return encodeInlineTop(v);
+    }
+
+    /**
+     * Key-preserving Legible enterprise JDogo encoding: behaves like encodeLegible,
+     * but never strips prefixes or suffixes from identifier columns.
+     */
+    public static String encodeLegibleKeys(Object v) {
+        String res = encodeWith(v, new Opts(false, true, false, false, false, true, true));
         if (res != null) return res;
         return encodeInlineTop(v);
     }
@@ -750,7 +766,7 @@ public final class DocCodec {
 
         List<Field> out = new ArrayList<>(nKeys);
         for (int k = 0; k < nKeys; k++) {
-            Field f = buildField(keys.get(k), cols.get(k), o);
+            Field f = buildField(keys.get(k), cols.get(k), o, k == 0);
             if (f == null) f = new Field(keys.get(k));
             f.rleRepeat = o.rleRepeat;
             if (f.kind == CONST && sampleRows < nMaps) {
@@ -804,7 +820,90 @@ public final class DocCodec {
             }
             out.add(f);
         }
+        if (o.allowAffine) applyCollapseGuard(out, keys, maps);
         return out;
+    }
+
+    // ---- collapse guard: affix hoisting must not leave a column that duplicates another column
+
+    /** Share of rows at which a hoisted column counts as a duplicate of another column. */
+    static final double COLLAPSE_THRESHOLD = 0.5;
+    private static final int COLLAPSE_SAMPLE_ROWS = 256;
+
+    /**
+     * Prefix/suffix hoisting can strip a value down to exactly what another column already shows:
+     * {@code id=77, username=user_77, email=employee77@corp.com} becomes the row {@code 77,77,77}.
+     * LLMs then read the repeated cells as back-references or indexes and spend their output budget
+     * deliberating (observed live: Mistral Large 4 exhausted 500 reasoning tokens on every such call).
+     *
+     * <p>For every hoisted, non-delta column this tries progressively weaker hoists — prefix and
+     * suffix, suffix only, prefix only, none — and keeps the first whose cells match another
+     * column's printed cells in fewer than {@link #COLLAPSE_THRESHOLD} of the sampled rows.
+     */
+    private static void applyCollapseGuard(List<Field> fields, List<String> keys, List<Map<?, ?>> maps) {
+        int nRows = Math.min(maps.size(), COLLAPSE_SAMPLE_ROWS);
+        if (nRows < 2 || fields.size() < 2) return;
+        int nf = fields.size();
+        // raw cell values per sampled row; null entry = not a comparable scalar
+        String[][] raw = new String[nf][nRows];
+        for (int k = 0; k < nf; k++) {
+            String key = keys.get(k);
+            for (int r = 0; r < nRows; r++) {
+                Map<?, ?> m = maps.get(r);
+                Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(key);
+                raw[k][r] = (v instanceof String || v instanceof Number || v instanceof Boolean) ? String.valueOf(v) : null;
+            }
+        }
+        for (int k = 0; k < nf; k++) {
+            Field f = fields.get(k);
+            if (f.kind != PREFIX || f.delta) continue;
+            String pfx = f.prefix, sfx = f.suffix;
+            boolean hasP = pfx != null && !pfx.isEmpty(), hasS = sfx != null && !sfx.isEmpty();
+            String[][] candidates = {
+                    {pfx, sfx},
+                    hasP && hasS ? new String[]{null, sfx} : null,
+                    hasP && hasS ? new String[]{pfx, null} : null,
+            };
+            boolean kept = false;
+            for (String[] cand : candidates) {
+                if (cand == null) continue;
+                if (!collides(k, cand[0], cand[1], fields, raw, nRows)) {
+                    f.prefix = cand[0];
+                    f.suffix = cand[1];
+                    kept = true;
+                    break;
+                }
+            }
+            if (!kept) {
+                f.kind = ANY;
+                f.prefix = null;
+                f.suffix = null;
+            }
+        }
+    }
+
+    private static boolean collides(int k, String pfx, String sfx, List<Field> fields, String[][] raw, int nRows) {
+        int limit = (int) Math.ceil(nRows * COLLAPSE_THRESHOLD);
+        for (int j = 0; j < fields.size(); j++) {
+            if (j == k) continue;
+            Field g = fields.get(j);
+            if (g.kind != ANY && !(g.kind == PREFIX && !g.delta)) continue; // const/dict/delta/nested cells differ in kind
+            int hits = 0;
+            for (int r = 0; r < nRows; r++) {
+                String mine = stripAffix(raw[k][r], pfx, sfx);
+                String theirs = g.kind == PREFIX ? stripAffix(raw[j][r], g.prefix, g.suffix) : raw[j][r];
+                if (mine != null && mine.equals(theirs) && ++hits >= limit) return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripAffix(String s, String pfx, String sfx) {
+        if (s == null) return null;
+        int start = pfx != null ? pfx.length() : 0;
+        int end = sfx != null ? s.length() - sfx.length() : s.length();
+        if (start > end) return null;
+        return s.substring(start, end);
     }
 
     public static final class CompiledSchema {
@@ -1019,7 +1118,7 @@ public final class DocCodec {
     }
 
     @SuppressWarnings("unchecked")
-    private static Field buildField(String name, List<Object> vals, Opts o) {
+    private static Field buildField(String name, List<Object> vals, Opts o, boolean isFirstColumn) {
         Object firstNonNull = null;
         boolean hasAbsent = false, hasNull = false;
         boolean complex = false;
@@ -1037,7 +1136,7 @@ public final class DocCodec {
         if (!complex && o.nest()) {
             Field f = new Field(name);
             if (o.opt() && !hasAbsent && vals.size() >= 2) {
-                optimizeLeaf(f, vals, o);
+                optimizeLeaf(f, vals, o, isFirstColumn);
             }
             return f;
         }
@@ -1092,7 +1191,7 @@ public final class DocCodec {
             }
         }
         Field f = new Field(name);
-        if (o.opt() && !hasAbsent && present.size() >= 2) optimizeLeaf(f, present, o);
+        if (o.opt() && !hasAbsent && present.size() >= 2) optimizeLeaf(f, present, o, isFirstColumn);
         return f;
     }
 
@@ -1160,7 +1259,27 @@ public final class DocCodec {
         return "";
     }
 
-    private static void optimizeLeaf(Field f, List<Object> vals, Opts o) {
+    static boolean isIdentifierColumn(String name, List<?> vals, boolean isFirstColumn) {
+        if (name != null) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.equals("id") || lower.equals("key") || lower.equals("uuid") || lower.equals("ref") || lower.equals("sku")
+                    || lower.endsWith("_id") || lower.endsWith("_key") || lower.endsWith("_uuid") || lower.endsWith("_ref")) {
+                return true;
+            }
+        }
+        if (isFirstColumn && vals != null && !vals.isEmpty()) {
+            Set<Object> set = new HashSet<>();
+            for (Object v : vals) {
+                if (v == null || !set.add(v)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static void optimizeLeaf(Field f, List<Object> vals, Opts o, boolean isFirstColumn) {
         Object first = vals.get(0);
         boolean allEq = true;
         for (Object v : vals) if (!Objects.equals(first, v)) { allEq = false; break; }
@@ -1199,11 +1318,12 @@ public final class DocCodec {
             if (distinctSet.size() > 99) break;
         }
 
-        String pfx = o.allowAffine ? snapPrefix(vals) : "";
-        String sfx = o.allowAffine ? snapSuffix(vals, pfx.length()) : "";
+        boolean isIdent = o.preserveKeys && isIdentifierColumn(f.name, vals, isFirstColumn);
+        String pfx = (o.allowAffine && !isIdent) ? snapPrefix(vals) : "";
+        String sfx = (o.allowAffine && !isIdent) ? snapSuffix(vals, pfx.length()) : "";
 
         boolean canDict = o.allowDict && n >= 4 && distinctSet.size() <= 99 && distinctSet.size() * 2 <= n;
-        boolean canPrefix = o.allowAffine && n >= 3 && (pfx.length() >= 2 || sfx.length() >= 2);
+        boolean canPrefix = o.allowAffine && !isIdent && n >= 3 && (pfx.length() >= 2 || sfx.length() >= 2);
         if (!canDict && !canPrefix) return;
 
         double plain = 0;
