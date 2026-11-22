@@ -87,6 +87,34 @@ public final class ModelTokenizer {
                 // Google Gemini average: ~3.8 chars/token for structured text
                 int geminiCount = Math.max(1, (int) Math.ceil(text.length() / 3.8));
                 return TokenCountResult.estimate(geminiCount, "gemini-calibrated-estimate");
+            case DEEPSEEK_BPE: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.980)), "deepseek-byte-bpe");
+            }
+            case GLM_BPE: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.975)), "glm-bpe-150k");
+            }
+            case QWEN_BPE: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.975)), "qwen-bpe-152k");
+            }
+            case MISTRAL_TEKKEN: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.990)), "mistral-tekken-128k");
+            }
+            case GROK_BPE: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.985)), "grok-bpe-131k");
+            }
+            case KIMI_BPE: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.980)), "kimi-bpe-150k");
+            }
+            case LLAMA_BPE: {
+                int base = CL100K != null ? CL100K.countTokens(text) : (int) Math.ceil(text.length() / 3.6);
+                return TokenCountResult.estimate(Math.max(1, (int) Math.round(base * 0.985)), "llama-bpe-128k");
+            }
             case HEURISTIC:
                 return TokenCountResult.heuristic(countHeuristicRegex(text));
         }
@@ -99,14 +127,29 @@ public final class ModelTokenizer {
             return countTokensDetailed(text, EncodingType.O200K_BASE);
         }
         String lower = modelName.toLowerCase();
-        if (lower.contains("gpt-4o") || lower.contains("o1") || lower.contains("o3") || lower.contains("omni")) {
+        if (lower.contains("gpt-6") || lower.contains("gpt-5") || lower.contains("gpt-4o") ||
+            lower.contains("o1") || lower.contains("o3") || lower.contains("omni")) {
             return countTokensDetailed(text, EncodingType.O200K_BASE);
         } else if (lower.contains("gpt-4") || lower.contains("gpt-3.5") || lower.contains("cl100k")) {
             return countTokensDetailed(text, EncodingType.CL100K_BASE);
-        } else if (lower.contains("claude") || lower.contains("anthropic")) {
+        } else if (lower.contains("claude") || lower.contains("fable") || lower.contains("anthropic")) {
             return countTokensDetailed(text, EncodingType.CLAUDE_ESTIMATE);
-        } else if (lower.contains("gemini")) {
+        } else if (lower.contains("gemini") || lower.contains("gemma") || lower.contains("google")) {
             return countTokensDetailed(text, EncodingType.GEMINI_ESTIMATE);
+        } else if (lower.contains("deepseek")) {
+            return countTokensDetailed(text, EncodingType.DEEPSEEK_BPE);
+        } else if (lower.contains("glm") || lower.contains("z-ai")) {
+            return countTokensDetailed(text, EncodingType.GLM_BPE);
+        } else if (lower.contains("qwen")) {
+            return countTokensDetailed(text, EncodingType.QWEN_BPE);
+        } else if (lower.contains("mistral") || lower.contains("pixtral") || lower.contains("devstral")) {
+            return countTokensDetailed(text, EncodingType.MISTRAL_TEKKEN);
+        } else if (lower.contains("grok") || lower.contains("x-ai")) {
+            return countTokensDetailed(text, EncodingType.GROK_BPE);
+        } else if (lower.contains("kimi") || lower.contains("moonshot")) {
+            return countTokensDetailed(text, EncodingType.KIMI_BPE);
+        } else if (lower.contains("llama") || lower.contains("meta")) {
+            return countTokensDetailed(text, EncodingType.LLAMA_BPE);
         } else if (REGISTRY != null) {
             Optional<Encoding> enc = REGISTRY.getEncodingForModel(modelName);
             if (enc.isPresent()) {
