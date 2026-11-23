@@ -35,6 +35,29 @@ public final class JDogoAI {
      * "^P prefix, $S suffix" line and misaligning columns when a constant column ("col=V")
      * was present but unexplained.
      */
+    /**
+     * The concise instruction, naming only the features the payload uses. On small tables the fixed
+     * 22-token line (prefix, suffix and null markers whether present or not) was larger than the
+     * payload's whole saving over TOON. Headers with other markers keep the full concise line.
+     */
+    public static String conciseInstructionFor(String payload) {
+        if (payload == null || !payload.startsWith("@") || payload.startsWith("@:")) return JDOGO_INSTRUCTION_CONCISE;
+        int nl = payload.indexOf('\n');
+        String header = nl < 0 ? payload.substring(1) : payload.substring(1, nl);
+        if (header.startsWith("{}") || header.startsWith("[]")) return JDOGO_INSTRUCTION_CONCISE;
+        for (int i = 0; i < header.length(); i++) {
+            char ch = header.charAt(i);
+            if (ch == '+' || ch == '=' || ch == '{' || ch == '[' || ch == '"' || ch == '@' || ch == ';' || ch == '?') return JDOGO_INSTRUCTION_CONCISE;
+        }
+        boolean pfx = header.indexOf('^') >= 0, sfx = header.indexOf('$') >= 0;
+        String body = nl < 0 ? "" : payload.substring(nl + 1);
+        boolean nulls = body.startsWith("~,") || body.startsWith("~\n") || body.equals("~") || body.contains(",~,")
+                || body.contains(",~\n") || body.contains("\n~,") || body.contains("\n~\n") || body.endsWith(",~") || body.endsWith("\n~");
+        if (pfx && sfx && nulls) return JDOGO_INSTRUCTION_CONCISE;
+        return "JDogo: '@' header" + (pfx && sfx ? " (^P prefix, $S suffix)" : pfx ? " (^P prefix)" : sfx ? " ($S suffix)" : "")
+                + ", rows newline-separated" + (nulls ? ", '~' null." : ".");
+    }
+
     public static String instructionFor(String payload) {
         if (payload == null || payload.isEmpty() || payload.charAt(0) != '@') return JDOGO_INSTRUCTION_CONCISE;
         if (payload.startsWith("@:")) {
@@ -54,39 +77,223 @@ public final class JDogoAI {
             return header.contains(";") ? JDOGO_INSTRUCTION_DICT : JDOGO_INSTRUCTION_CONCISE;
         }
         boolean keyed = header.startsWith("{}");
-        boolean objCol = false, listCol = false;
         if (keyed) header = header.substring(2);
-        if (header.contains("[]{")) listCol = true;
-        if (header.replace("[]{", "").contains("{")) objCol = true;
-        boolean constCol = false, pfx = false, sfx = false;
-        for (String spec : header.replaceAll("[\\[\\]{}]", ",").split(",")) {
-            int eq = spec.indexOf('='), car = spec.indexOf('^'), dol = spec.indexOf('$');
-            int nameEnd = spec.length();
-            for (int i : new int[]{eq, car, dol}) if (i >= 0 && i < nameEnd) nameEnd = i;
-            if (nameEnd == eq && eq >= 0) constCol = true;
-            if (car >= 0 && (eq < 0 || car < eq)) pfx = true;
-            if (dol >= 0 && (eq < 0 || dol < eq)) sfx = true;
+        List<HeaderSpec> specs;
+        try {
+            specs = parseHeader(header);
+        } catch (RuntimeException e) {
+            return JDOGO_INSTRUCTION_CONCISE;
         }
         boolean nulls = body.startsWith("~,") || body.contains(",~,") || body.contains(",~\n")
                 || body.contains("\n~,") || body.endsWith(",~");
         int rows = 0;
-        for (String line : body.split("\n")) if (!line.isEmpty()) rows++;
-        StringBuilder sb = new StringBuilder("Data is a CSV table of " + rows + (rows == 1 ? " row" : " rows")
-                + ": the first line (after '@') names the columns, then one row per line.");
-        if (keyed) sb.append(" '@{}': each row starts with its key name.");
-        if (objCol) sb.append(" 'col{a,b}': the object's fields a, b fill that many cells in the row.");
-        if (listCol) sb.append(" 'col[]{a,b}': a list in [ ], items separated by ';', each item's a, b separated by ','.");
-        if (constCol) sb.append(" 'col=V' means every row has value V; that column is not repeated in the rows.");
-        if (pfx && sfx) sb.append(" 'col^P' / 'col$S': add P before / S after every value of that column.");
-        else if (pfx) sb.append(" 'col^P': add P before every value of that column.");
-        else if (sfx) sb.append(" 'col$S': add S after every value of that column.");
-        if (nulls) sb.append(" '~' is null.");
         boolean empty = false;
         for (String line : body.split("\n")) {
-            if (line.startsWith(",") || line.endsWith(",") || line.contains(",,")) { empty = true; break; }
+            if (!line.isEmpty()) rows++;
+            if (line.startsWith(",") || line.endsWith(",") || line.contains(",,")) empty = true;
         }
+        List<String> cells = new ArrayList<>(), notes = new ArrayList<>();
+        boolean nested = describe(specs, cells, notes);
+        String rowsText = rows + (rows == 1 ? " row" : " rows");
+        StringBuilder sb = new StringBuilder();
+        if (nested) {
+            // Live (DeepSeek V4.1 Flash, nested_orders): naming the cells in order cut output tokens 16%
+            // (p = 0.002) against the generic 'col{a,b}' line, at the same input size.
+            sb.append("Data is a table of ").append(rowsText).append(", one per line after the '@' header line. Each row's cells, in order: ")
+                    .append(keyed ? "key, " : "").append(String.join(", ", cells)).append('.');
+        } else {
+            sb.append("Data is a CSV table of ").append(rowsText).append(": the first line (after '@') names the columns, then one row per line.");
+            if (keyed) sb.append(" '@{}': each row starts with its key name.");
+        }
+        for (String n : notes) sb.append(' ').append(n);
+        if (nulls) sb.append(" '~' is null.");
         if (empty) sb.append(" An empty cell means the row does not have that field.");
         return sb.toString();
+    }
+
+    static final String CONST_NOTE = "'col=V' means every row has value V; that column is not repeated in the rows.";
+
+    /** One column spec of a JDogo table header, as written (affix and constant values unquoted). */
+    static final class HeaderSpec {
+        String raw, name, prefix, suffix, constValue;
+        int kind; // 0 leaf, 1 object, 2 list of objects
+        boolean wrapped;
+        List<HeaderSpec> sub;
+    }
+
+    /**
+     * Cells in row order plus one plain-language note per affix, constant, list and wrapped column.
+     * Concrete notes ("Header 'email$@corp.example' is column email: add '@corp.example' after each
+     * value.") replace the abstract 'col$S' line, which live traces showed models puzzling over.
+     * Returns true when the header has nested columns.
+     */
+    static boolean describe(List<HeaderSpec> specs, List<String> cells, List<String> notes) {
+        boolean nested = false;
+        for (HeaderSpec s : specs) {
+            if (s.constValue != null) {
+                // The generic line, once: naming the column ("every row has warehouse WH-NORTH") did not
+                // help (DeepSeek output +11% on inventory3, p = 0.19), while naming affix columns cut it 32%.
+                if (!notes.contains(CONST_NOTE)) notes.add(CONST_NOTE);
+                continue;
+            }
+            if (s.kind == 1 && !s.wrapped) {
+                nested = true;
+                describe(s.sub, cells, notes);
+                continue;
+            }
+            cells.add(s.name);
+            if (s.kind == 1) {
+                nested = true;
+                List<String> sub = new ArrayList<>();
+                describe(s.sub, sub, notes);
+                notes.add(s.name + " is written as (" + String.join(",", sub) + "), left empty when missing.");
+            } else if (s.kind == 2) {
+                nested = true;
+                List<String> sub = new ArrayList<>();
+                describe(s.sub, sub, notes);
+                notes.add(s.name + " is a list in [ ] with one entry per ';'; each entry is "
+                        + (s.wrapped ? "(" + String.join(",", sub) + ") or ~" : String.join(",", sub)) + ".");
+            } else if (s.prefix != null || s.suffix != null) {
+                String add = s.prefix != null && s.suffix != null ? "add '" + s.prefix + "' before and '" + s.suffix + "' after each value."
+                        : s.prefix != null ? "add '" + s.prefix + "' before each value." : "add '" + s.suffix + "' after each value.";
+                notes.add("Header '" + s.raw + "' is column " + s.name + ": " + add);
+            }
+        }
+        return nested;
+    }
+
+    static List<HeaderSpec> parseHeader(String h) {
+        int[] p = {0};
+        List<HeaderSpec> out = parseSpecs(h, p, false);
+        if (p[0] != h.length()) throw new IllegalArgumentException("unbalanced header");
+        return out;
+    }
+
+    private static List<HeaderSpec> parseSpecs(String h, int[] p, boolean inner) {
+        List<HeaderSpec> out = new ArrayList<>();
+        while (p[0] < h.length()) {
+            HeaderSpec s = new HeaderSpec();
+            int start = p[0];
+            int e = scanHeaderValue(h, p[0], "{[?^$=,");
+            s.name = unquoteHeader(h.substring(p[0], e));
+            p[0] = e;
+            if (p[0] < h.length() && (h.charAt(p[0]) == '{' || h.startsWith("?{", p[0]))) {
+                s.kind = 1;
+                s.wrapped = h.charAt(p[0]) == '?';
+                p[0] += s.wrapped ? 2 : 1;
+                s.sub = parseSpecs(h, p, true);
+            } else if (h.startsWith("[]", p[0])) {
+                s.kind = 2;
+                p[0] += 2;
+                if (p[0] < h.length() && h.charAt(p[0]) == '?') { s.wrapped = true; p[0]++; }
+                if (p[0] >= h.length() || h.charAt(p[0]) != '{') throw new IllegalArgumentException("list spec without fields");
+                p[0]++;
+                s.sub = parseSpecs(h, p, true);
+            } else {
+                if (p[0] < h.length() && h.charAt(p[0]) == '=') {
+                    e = scanHeaderValue(h, p[0] + 1, ",");
+                    s.constValue = unquoteHeader(h.substring(p[0] + 1, e));
+                    p[0] = e;
+                }
+                if (p[0] < h.length() && h.charAt(p[0]) == '^') {
+                    e = scanHeaderValue(h, p[0] + 1, "$,");
+                    s.prefix = unquoteHeader(h.substring(p[0] + 1, e));
+                    p[0] = e;
+                }
+                if (p[0] < h.length() && h.charAt(p[0]) == '$') {
+                    e = scanHeaderValue(h, p[0] + 1, ",");
+                    s.suffix = unquoteHeader(h.substring(p[0] + 1, e));
+                    p[0] = e;
+                }
+            }
+            s.raw = h.substring(start, p[0]);
+            out.add(s);
+            if (p[0] >= h.length()) break;
+            char c = h.charAt(p[0]);
+            if (c == ',') { p[0]++; continue; }
+            if (c == '}' && inner) { p[0]++; return out; }
+            throw new IllegalArgumentException("unexpected '" + c + "' in header");
+        }
+        if (inner) throw new IllegalArgumentException("missing '}' in header");
+        return out;
+    }
+
+    /** End of a header token: the first stop character outside quotes and brackets, or a closing bracket. */
+    private static int scanHeaderValue(String h, int p, String stops) {
+        int depth = 0;
+        while (p < h.length()) {
+            char c = h.charAt(p);
+            if (c == '"') {
+                p++;
+                while (p < h.length() && h.charAt(p) != '"') { if (h.charAt(p) == '\\') p++; p++; }
+                p++;
+                continue;
+            }
+            if (c == '[' || c == '{' || c == '(') {
+                if (depth == 0 && stops.indexOf(c) >= 0) return p;
+                depth++;
+            } else if (c == ']' || c == '}' || c == ')') {
+                if (depth == 0) return p;
+                depth--;
+            } else if (depth == 0 && stops.indexOf(c) >= 0) {
+                return p;
+            }
+            p++;
+        }
+        return p;
+    }
+
+    private static String unquoteHeader(String s) {
+        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
+            return s.substring(1, s.length() - 1).replace("\\\"", "\"").replace("\\\\", "\\");
+        }
+        return s;
+    }
+
+    /**
+     * True when a JDogo payload is a plain table that reads the same as RFC 4180 CSV once the leading
+     * '@' is dropped: a header of plain names, and rows with exactly that many cells, none empty, null
+     * ('~') or quoted. Such a table needs no format instruction.
+     */
+    public static boolean isPlainTable(String payload) {
+        if (payload == null || payload.length() < 2 || payload.charAt(0) != '@') return false;
+        int nl = payload.indexOf('\n');
+        if (nl < 0) return false;
+        String header = payload.substring(1, nl);
+        if (header.isEmpty() || header.startsWith(",") || header.endsWith(",") || header.contains(",,")) return false;
+        int cols = 1;
+        for (int i = 0; i < header.length(); i++) {
+            char c = header.charAt(i);
+            if (c == ',') { cols++; continue; }
+            if (!(Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == '.')) return false;
+        }
+        int lineStart = nl + 1;
+        while (lineStart <= payload.length()) {
+            int end = payload.indexOf('\n', lineStart);
+            if (end < 0) end = payload.length();
+            String line = payload.substring(lineStart, end);
+            if (line.isEmpty() || line.indexOf('"') >= 0 || line.indexOf('\\') >= 0) return false;
+            int cells = 1, cellStart = 0;
+            for (int i = 0; i <= line.length(); i++) {
+                if (i == line.length() || line.charAt(i) == ',') {
+                    String cell = line.substring(cellStart, i);
+                    if (cell.isEmpty() || cell.equals("~")) return false;
+                    if (i < line.length()) cells++;
+                    cellStart = i + 1;
+                }
+            }
+            if (cells != cols) return false;
+            lineStart = end + 1;
+        }
+        return true;
+    }
+
+    /** Decodes an AUTO payload: plain CSV (see {@link #isPlainTable}) or any JDogo text. */
+    public static Object decodePayload(String rawPayload) {
+        if (rawPayload != null && !rawPayload.isEmpty() && isPlainTable("@" + rawPayload)) {
+            return DocCodec.decode("@" + rawPayload);
+        }
+        return DocCodec.decode(rawPayload);
     }
 
     public static final String TOON_INSTRUCTION =
@@ -256,7 +463,7 @@ public final class JDogoAI {
             }
         }
         String optInstr = options.includeFormatInstructions() ?
-                (hasDict ? JDOGO_INSTRUCTION_DICT : JDOGO_INSTRUCTION_CONCISE) : "";
+                (hasDict ? JDOGO_INSTRUCTION_DICT : conciseInstructionFor(optimizedPayload)) : "";
         int optInstrTokens = optInstr.isEmpty() ? 0 :
                 ModelTokenizer.countTokensForModel(optInstr, options.model()).tokenCount();
         candidateMetrics.put("JDOGO_OPTIMIZED", new OptimizationResult.CandidateMetric(
@@ -359,6 +566,20 @@ public final class JDogoAI {
                 selectedRawTokens = optRawTokens;
                 selectedInstrTokens = optInstrTokens;
                 strategyName = "JDOGO_OPTIMIZED";
+            }
+
+            if (options.plainCsv() && !selectedInstr.isEmpty() && isPlainTable(selectedPayload)) {
+                String csv = selectedPayload.substring(1);
+                int csvTokens = ModelTokenizer.countTokensForModel(csv, options.model()).tokenCount();
+                candidateMetrics.put("PLAIN_CSV", new OptimizationResult.CandidateMetric(
+                        "PLAIN_CSV", csvTokens, 0, csvTokens, csv.getBytes(StandardCharsets.UTF_8).length, 0L));
+                if (csvTokens < selectedRawTokens + selectedInstrTokens) {
+                    selectedPayload = csv;
+                    selectedInstr = "";
+                    selectedRawTokens = csvTokens;
+                    selectedInstrTokens = 0;
+                    strategyName = "PLAIN_CSV";
+                }
             }
 
             int netTokens = baseTokens - (selectedRawTokens + selectedInstrTokens);

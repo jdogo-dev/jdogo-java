@@ -184,4 +184,21 @@ class JDogoCliTest {
         assertThat(exit).isEqualTo(0);
         assertThat(out.toString()).contains("JDogo MCP Server");
     }
+
+    @Test
+    void testCostCommand() throws Exception {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < 60; i++) sb.append(i > 0 ? "," : "").append("{\"id\":").append(i).append(",\"name\":\"User ").append(i).append("\",\"role\":\"").append(i % 3 == 0 ? "Analyst" : "Engineer").append("\"}");
+        java.nio.file.Path f = java.nio.file.Files.createTempFile("jdogo-cost", ".json");
+        java.nio.file.Files.writeString(f, sb.append("]").toString());
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(), err = new java.io.ByteArrayOutputStream();
+        int exit = JDogoCli.run(new String[]{"cost", f.toString(), "--price-in", "0.15", "--price-out", "0.60", "--calls", "1,000,000", "--output-tokens", "5"},
+                new java.io.PrintStream(out), new java.io.PrintStream(err));
+        String s = out.toString();
+        org.junit.jupiter.api.Assertions.assertEquals(0, exit, err.toString());
+        org.junit.jupiter.api.Assertions.assertTrue(s.contains("JSON") && s.contains("JDOGO_AUTO") && s.contains("Saving: $"), s);
+        java.io.ByteArrayOutputStream e2 = new java.io.ByteArrayOutputStream();
+        org.junit.jupiter.api.Assertions.assertEquals(1, JDogoCli.run(new String[]{"cost", f.toString()}, new java.io.PrintStream(new java.io.ByteArrayOutputStream()), new java.io.PrintStream(e2)));
+        org.junit.jupiter.api.Assertions.assertTrue(e2.toString().contains("--price-in"));
+    }
 }

@@ -171,7 +171,42 @@ public class JDogoAITest {
             assertTrue(res.rawPayload().contains("\nTX_100042,"), "key column must keep its TX_ prefix");
             assertTrue(res.rawPayload().startsWith("@tx_id,account_from,account_to,amount,status\nTX_100001,ACC_1,ACC_8,"), res.rawPayload().substring(0, 60));
             assertEquals(OptimizationResult.layout(JDogoAI.instructionFor(res.rawPayload()), res.rawPayload(), "Q"), res.formatPrompt("Q"));
+
+            // Opt-in: the same table uses no JDogo feature, so it goes out as plain CSV with no instruction.
+            OptimizationResult csv = JDogoAI.optimize(ledger, OptimizationOptions.builder()
+                    .model(modelId).policy(OptimizationPolicy.ACCURACY_FIRST).plainCsv(true).build());
+            assertTrue(csv.explanation().contains("PLAIN_CSV"), csv.explanation());
+            assertEquals(res.rawPayload().substring(1), csv.rawPayload());
+            assertEquals("", csv.instruction());
+            assertEquals("Data:\n" + csv.rawPayload() + "\n\nQuestion: Q", csv.formatPrompt("Q"));
+            assertTrue(csv.netTokenSavings() > res.netTokenSavings());
+            assertEquals(com.jdogo.core.doc.DocCodec.decode(res.rawPayload()), JDogoAI.decodePayload(csv.rawPayload()));
         }
+    }
+
+    @Test
+    public void plainTableDetection() {
+        assertTrue(JDogoAI.isPlainTable("@id,name\n1,a\n2,b"));
+        assertFalse(JDogoAI.isPlainTable("@id,name\n1,\n2,b"), "empty cell = missing field");
+        assertFalse(JDogoAI.isPlainTable("@id,name\n1,~\n2,b"), "null");
+        assertFalse(JDogoAI.isPlainTable("@id,name\n1,\"007\""), "quoted string");
+        assertFalse(JDogoAI.isPlainTable("@id,name^P_\n1,a"), "prefix column");
+        assertFalse(JDogoAI.isPlainTable("@id,w=X\n1\n2"), "constant column");
+        assertFalse(JDogoAI.isPlainTable("@:id,type\n1,a k=v"), "hybrid rows");
+        assertFalse(JDogoAI.isPlainTable("@id,name\n1,a,b"), "extra cell");
+        assertFalse(JDogoAI.isPlainTable("[1,2]"));
+        // A table that uses JDogo features is not turned into CSV even when asked.
+        List<Map<String, Object>> users = new ArrayList<>();
+        for (int i = 1; i <= 30; i++) {
+            Map<String, Object> u = new LinkedHashMap<>();
+            u.put("id", i);
+            u.put("warehouse", "WH-EAST"); // constant column: 'warehouse=WH-EAST' needs the instruction
+            u.put("qty", i * 3);
+            users.add(u);
+        }
+        OptimizationResult r = JDogoAI.optimize(users, OptimizationOptions.builder().plainCsv(true).build());
+        assertFalse(r.explanation().contains("PLAIN_CSV"), r.explanation());
+        assertEquals(com.jdogo.core.doc.DocCodec.decode(r.rawPayload()), JDogoAI.decodePayload(r.rawPayload()));
     }
 
     @Test
@@ -179,12 +214,25 @@ public class JDogoAITest {
         String plain = JDogoAI.instructionFor("@id,name\n1,a\n2,b");
         assertFalse(plain.contains("^") || plain.contains("$") || plain.contains("~") || plain.contains("col=V"), plain);
         String rich = JDogoAI.instructionFor("@sku,warehouse=WH-EAST,email$@acme.io,code^SKU-\nA,b,1\nB,~,2");
-        assertTrue(rich.contains("'col=V'"), rich);
-        assertTrue(rich.contains("'col^P' / 'col$S'"), rich);
-        assertTrue(rich.contains("'~' is null"), rich);
+        // Concrete notes name each column: live traces showed models puzzling over the abstract 'col$S' line.
+        assertEquals("Data is a CSV table of 2 rows: the first line (after '@') names the columns, then one row per line."
+                + " 'col=V' means every row has value V; that column is not repeated in the rows."
+                + " Header 'email$@acme.io' is column email: add '@acme.io' after each value."
+                + " Header 'code^SKU-' is column code: add 'SKU-' before each value. '~' is null.", rich);
         String nested = JDogoAI.instructionFor("@order_id,customer{id,city},items[]{sku,qty}\nO1,C1,Paris,[S1,1;S2,2]");
-        assertTrue(nested.contains("'col{a,b}'") && nested.contains("'col[]{a,b}'"), nested);
+        assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: order_id, id, city, items."
+                + " items is a list in [ ] with one entry per ';'; each entry is sku,qty.", nested);
+        assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: id, meta, tags."
+                + " meta is written as (a,b), left empty when missing. Header 'p^\"x,y\"' is column p: add 'x,y' before each value."
+                + " tags is a list in [ ] with one entry per ';'; each entry is (t,p) or ~.",
+                JDogoAI.instructionFor("@id,meta?{a,b},tags[]?{t,p^\"x,y\"}\n1,(2,3),[(u,v)]"));
+        // A header it cannot parse falls back to the generic line instead of failing.
+        assertEquals(JDogoAI.JDOGO_INSTRUCTION_CONCISE, JDogoAI.instructionFor("@a{b\n1"));
         assertEquals(JDogoAI.JDOGO_INSTRUCTION_DICT, JDogoAI.instructionFor("@status@A;B\n0\n1"));
+        assertEquals("JDogo: '@' header, rows newline-separated.", JDogoAI.conciseInstructionFor("@id,city\n1,İzmir\n2,Oslo"));
+        assertEquals("JDogo: '@' header (^P prefix), rows newline-separated, '~' null.", JDogoAI.conciseInstructionFor("@id^TX_,v\n1,~\n2,3"));
+        assertEquals(JDogoAI.JDOGO_INSTRUCTION_CONCISE, JDogoAI.conciseInstructionFor("@id^A,v$B\n1,~"));
+        assertEquals(JDogoAI.JDOGO_INSTRUCTION_CONCISE, JDogoAI.conciseInstructionFor("@id,n+5\n1,2"));
         assertTrue(JDogoAI.instructionFor("@id,page,device\nE1,home,\nE2,,web").contains("empty cell"));
         assertFalse(plain.contains("empty cell"), plain);
     }

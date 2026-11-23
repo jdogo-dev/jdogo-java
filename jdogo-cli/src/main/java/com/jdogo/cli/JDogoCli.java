@@ -61,6 +61,8 @@ public class JDogoCli {
                     return executeBenchmark(args, out, err);
                 case "mcp":
                     return executeMcp(args, out, err);
+                case "cost":
+                    return executeCost(args, out, err);
                 default:
                     err.println("Unknown command: " + command);
                     printHelp(err);
@@ -378,6 +380,56 @@ public class JDogoCli {
 
     public static final long MAX_CLI_INPUT_BYTES = 50L * 1024 * 1024; // 50 MB limit
 
+    /**
+     * jdogo cost <file|-> --price-in USD --price-out USD [--price-cached USD] [--model M] [--calls N]
+     *            [--output-tokens N] [--cache-hit 0..1] [--question TEXT]
+     * Prices are USD per million tokens.
+     */
+    private static int executeCost(String[] args, PrintStream out, PrintStream err) throws Exception {
+        String file = null, model = "gpt-4o-mini", question = "";
+        Double in = null, outP = null, cached = null;
+        long calls = 1_000_000;
+        int outputTokens = 200;
+        double hit = 0.0;
+        for (int i = 1; i < args.length; i++) {
+            String a = args[i];
+            String v = i + 1 < args.length ? args[i + 1] : null;
+            switch (a) {
+                case "--model" -> { model = v; i++; }
+                case "--price-in" -> { in = Double.parseDouble(v); i++; }
+                case "--price-out" -> { outP = Double.parseDouble(v); i++; }
+                case "--price-cached" -> { cached = Double.parseDouble(v); i++; }
+                case "--calls" -> { calls = Long.parseLong(v.replace("_", "").replace(",", "")); i++; }
+                case "--output-tokens" -> { outputTokens = Integer.parseInt(v); i++; }
+                case "--cache-hit" -> { hit = Double.parseDouble(v); i++; }
+                case "--question" -> { question = v; i++; }
+                default -> {
+                    if (a.startsWith("-") && !a.equals("-")) { err.println("Unknown option for cost: " + a); return 1; }
+                    file = a;
+                }
+            }
+        }
+        if (in == null || outP == null) {
+            err.println("Usage: jdogo cost <file|-> --price-in USD --price-out USD [--price-cached USD] [--model M] "
+                    + "[--calls N] [--output-tokens N] [--cache-hit 0..1] [--question TEXT]   (prices per 1M tokens)");
+            return 1;
+        }
+        Object data = jsonMapper.readValue(readInput(file), Object.class);
+        var pricing = new com.jdogo.ai.CostEstimator.Pricing(in, outP, cached == null ? in : cached);
+        var traffic = new com.jdogo.ai.CostEstimator.Traffic(calls, question, outputTokens, hit);
+        var e = com.jdogo.ai.CostEstimator.estimate(data, model, pricing, traffic);
+        out.println("=== JDogo cost estimate ===");
+        out.printf(Locale.US, "Model %s | %,d calls/month | %d output tokens/call | cache hit %.0f%%%n", model, calls, outputTokens, hit * 100);
+        out.printf(Locale.US, "%-11s %14s %12s %16s%n", "Format", "Input tok/call", "$/call", "$/month");
+        for (var sd : new com.jdogo.ai.CostEstimator.Side[]{e.json(), e.jdogo()}) {
+            out.printf(Locale.US, "%-11s %,14d %12.6f %,16.2f%n", sd.format(), sd.prefixTokens() + sd.questionTokens(), sd.costPerCall(), sd.monthlyCost());
+        }
+        out.printf(Locale.US, "Saving: $%,.2f/month (%.1f%% of the bill, %.1f%% of input tokens)%n",
+                e.monthlySavings(), e.savingsPercent(), e.inputTokenSavingsPercent());
+        out.println("Output tokens are assumed equal for both formats; the saving is on input tokens.");
+        return 0;
+    }
+
     private static String readInput(String source) throws IOException {
         if (source == null || source.equals("-")) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -426,6 +478,8 @@ public class JDogoCli {
         out.println("  validate <file|->               Validate structure and column alignment of JDogo document");
         out.println("  benchmark <file|->              Benchmark encode/decode throughput and footprint");
         out.println("  mcp [start]                     Start Model Context Protocol (MCP) stdio server for Claude/Cursor");
+        out.println("  cost <file|-> --price-in USD --price-out USD [--calls N] [--cache-hit 0..1] ...");
+        out.println("                                  Estimate the monthly bill: JSON vs JDogo AUTO (prices per 1M tokens)");
         out.println("  help, -h, --help                Show this help message");
     }
 }

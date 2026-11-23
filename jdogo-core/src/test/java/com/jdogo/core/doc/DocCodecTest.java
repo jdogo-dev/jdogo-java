@@ -598,6 +598,21 @@ class DocCodecTest {
         assertThat(DocCodec.decode(enc)).isEqualTo(rows);
         assertThat(DocCodec.decode(enc.getBytes(java.nio.charset.StandardCharsets.UTF_8))).isEqualTo(rows);
         assertThat(DocCodec.decode(new java.io.ByteArrayInputStream(enc.getBytes(java.nio.charset.StandardCharsets.UTF_8)))).isEqualTo(rows);
+        // These rows have conflicting key orders (no table form), so the dense variant keeps the hybrid.
+        assertThat(DocCodec.encodeLegibleKeysDense(rows, null)).isEqualTo(enc);
+        // With a consistent key order the dense variant keeps one CSV table (empty cell = absent).
+        List<Map<String, Object>> ordered = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", "EVT-" + (900000 + i));
+            m.put("type", i % 3 == 0 ? "click" : "view");
+            for (int k = 0; k < extra.length; k++) if ((i + k) % 4 == 0) m.put(extra[k], k == 2 ? "page_" + i : (Object) (1000 + i));
+            ordered.add(m);
+        }
+        assertThat(DocCodec.encodeLegibleKeys(ordered)).startsWith("@:id,type\n");
+        String dense0 = DocCodec.encodeLegibleKeysDense(ordered, null);
+        assertThat(dense0).startsWith("@id,type,").doesNotStartWith("@:");
+        assertThat(DocCodec.decode(dense0)).isEqualTo(ordered);
         // Same rows with every field filled stay a CSV table.
         List<Map<String, Object>> dense = new ArrayList<>();
         for (Map<String, Object> r : rows) {
