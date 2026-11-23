@@ -257,6 +257,22 @@ public final class DocCodec {
      * the question text against the data without reconstructing hoisted prefixes or suffixes.
      */
     public static String encodeLegibleKeys(Object v, String question) {
+        return encodeLegibleKeys(v, question, false);
+    }
+
+    /**
+     * Key-preserving Legible encoding that keeps wide, sparse lists of objects as one CSV table
+     * (empty cell = field absent, value prefixes and suffixes hoisted) instead of the "@:" hybrid rows,
+     * whenever a table form exists. On sparse data this is often far smaller than the hybrid form
+     * (sparse_events: 2,093 vs 2,429 o200k tokens), but live runs rejected it: DeepSeek V4.1 Flash scored
+     * 15/26 against 25/26 for the hybrid rows (11 truncations, p = 0.002), Mistral Large 4 73% against
+     * 100%. Kept only for experiments; do not ship it.
+     */
+    public static String encodeLegibleKeysDense(Object v, String question) {
+        return encodeLegibleKeys(v, question, true);
+    }
+
+    private static String encodeLegibleKeys(Object v, String question, boolean denseSparse) {
         // Try nested headers (col{a,b}, col[]{a,b}) first: for rows that contain objects or lists of
         // objects they remove the repeated inner key names. Keep them only when they are shorter.
         Opts nested = new Opts(true, true, false, false, false, true, true);
@@ -268,7 +284,7 @@ public final class DocCodec {
             String flat = encodeWith(v, flatOpts);
             if (flat != null && (res == null || flat.length() <= res.length())) res = flat;
         }
-        if (v instanceof List<?> rows && allMaps(rows) && (res == null || (res.charAt(0) == '@' && isWideSparse(rows)))) {
+        if (v instanceof List<?> rows && allMaps(rows) && (res == null || (!denseSparse && res.charAt(0) == '@' && isWideSparse(rows)))) {
             // A list of objects that has no table form (conflicting key order) or is wide and sparse:
             // in CSV such rows are runs of empty cells and models must count commas to find a column
             // (live runs: long reasoning, truncations). Keep the leading columns every row has as CSV

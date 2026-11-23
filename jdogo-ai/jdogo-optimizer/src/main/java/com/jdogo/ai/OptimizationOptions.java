@@ -12,6 +12,7 @@ public class OptimizationOptions {
     private final int tokenBudget;
     private final EncodingType encodingType;
     private final String question;
+    private final boolean plainCsv;
 
     private OptimizationOptions(Builder builder) {
         this.model = builder.model;
@@ -23,6 +24,7 @@ public class OptimizationOptions {
         this.tokenBudget = builder.tokenBudget;
         this.encodingType = builder.encodingType;
         this.question = builder.question;
+        this.plainCsv = builder.plainCsv;
     }
 
     public static Builder builder() {
@@ -40,6 +42,13 @@ public class OptimizationOptions {
     /** The question the payload will be asked with, when known; columns it quotes are kept verbatim. */
     public String question() { return question; }
 
+    /**
+     * AUTO only: when the chosen table uses no JDogo feature (no affixes, constants, nulls, empty
+     * cells, quoting or nesting), send it as plain CSV without the '@' and without an instruction.
+     * Off by default until live runs confirm plain CSV is read as accurately as the instructed table.
+     */
+    public boolean plainCsv() { return plainCsv; }
+
     public static final class Builder {
         private String model = "gpt-4o";
         private OptimizationMode mode = OptimizationMode.AUTO;
@@ -50,6 +59,12 @@ public class OptimizationOptions {
         private int tokenBudget = -1;
         private EncodingType encodingType = EncodingType.O200K_BASE;
         private String question;
+        private boolean plainCsv;
+
+        public Builder plainCsv(boolean plainCsv) {
+            this.plainCsv = plainCsv;
+            return this;
+        }
 
         public Builder question(String question) {
             this.question = question;
