@@ -141,7 +141,7 @@ public final class JDogoAI {
                 describe(s.sub, cells, notes);
                 continue;
             }
-            cells.add(s.name);
+            cells.add(s.name.contains(",") ? "\"" + s.name + "\"" : s.name);
             if (s.kind == 1) {
                 nested = true;
                 List<String> sub = new ArrayList<>();
