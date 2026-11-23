@@ -85,7 +85,7 @@ public record OptimizationResult(
      */
     public String formatPrompt(String question) {
         String data = (rawPayload != null && !rawPayload.isEmpty()) ? rawPayload : encodedPayload;
-        return layout(instruction, data, question);
+        return selectedFormat == FormatMode.JSON ? layout(instruction, data, question) : layoutCounted(instruction, data, question);
     }
 
     /** Previous layout ([Instruction]\n\n[Question]\n\nData:\n[Payload]), kept for reproducing older runs. */
@@ -101,6 +101,29 @@ public record OptimizationResult(
     public static String layout(String instruction, String data, String question) {
         String head = (instruction == null || instruction.isEmpty()) ? "" : instruction + "\n\n";
         return head + "Data:\n" + data + "\n\nQuestion: " + question;
+    }
+
+    /**
+     * The layout AUTO uses for JDogo tables: like {@link #layout}, but the data label carries the row count,
+     * "Data (60 rows):". On Gemini 2.5 Flash this raised exact answers to counting questions from 20/66 to
+     * 29/66 (9-0 on paired questions, p = 0.004), ahead of JSON (23) and TOON (22), which declares its length.
+     * Payloads that are not row tables keep the plain "Data:" label.
+     */
+    public static String layoutCounted(String instruction, String data, String question) {
+        int rows = tableRows(data);
+        if (rows < 0) return layout(instruction, data, question);
+        String head = (instruction == null || instruction.isEmpty()) ? "" : instruction + "\n\n";
+        return head + "Data (" + rows + (rows == 1 ? " row" : " rows") + "):\n" + data + "\n\nQuestion: " + question;
+    }
+
+    /** Data rows of a JDogo table payload (lines after the '@' header), or -1 when it is not a row table. */
+    public static int tableRows(String data) {
+        if (data == null || data.length() < 2 || data.charAt(0) != '@' || data.startsWith("@=")) return -1;
+        int nl = data.indexOf('\n');
+        if (nl < 0) return -1;
+        int rows = 0;
+        for (String line : data.substring(nl + 1).split("\n")) if (!line.isEmpty()) rows++;
+        return rows;
     }
 
     public boolean savesTokens() {

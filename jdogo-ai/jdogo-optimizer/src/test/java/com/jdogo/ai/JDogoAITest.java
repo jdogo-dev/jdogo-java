@@ -115,7 +115,7 @@ public class JDogoAITest {
         String canonicalStandardPayload = com.jdogo.core.doc.DocCodec.encodeStandard(list);
         // AUTO now ships the key-preserving payload with an instruction that explains only the header features used.
         String canonicalLegiblePayload = com.jdogo.core.doc.DocCodec.encodeLegibleKeys(list);
-        String expectedLegiblePrompt = OptimizationResult.layout(JDogoAI.instructionFor(canonicalLegiblePayload), canonicalLegiblePayload, question);
+        String expectedLegiblePrompt = OptimizationResult.layoutCounted(JDogoAI.instructionFor(canonicalLegiblePayload), canonicalLegiblePayload, question);
 
         // Verify FORCE_JDOGO_STANDARD
         OptimizationResult forceStd = JDogoAI.optimize(list, OptimizationOptions.builder()
@@ -170,7 +170,8 @@ public class JDogoAITest {
             assertEquals(com.jdogo.core.doc.DocCodec.encodeLegibleKeys(ledger), res.rawPayload());
             assertTrue(res.rawPayload().contains("\nTX_100042,"), "key column must keep its TX_ prefix");
             assertTrue(res.rawPayload().startsWith("@tx_id,account_from,account_to,amount,status\nTX_100001,ACC_1,ACC_8,"), res.rawPayload().substring(0, 60));
-            assertEquals(OptimizationResult.layout(JDogoAI.instructionFor(res.rawPayload()), res.rawPayload(), "Q"), res.formatPrompt("Q"));
+            assertEquals(OptimizationResult.layoutCounted(JDogoAI.instructionFor(res.rawPayload()), res.rawPayload(), "Q"), res.formatPrompt("Q"));
+            assertTrue(res.formatPrompt("Q").contains("\n\nData (100 rows):\n@tx_id,"), res.formatPrompt("Q").substring(0, 200));
 
             // Opt-in: the same table uses no JDogo feature, so it goes out as plain CSV with no instruction.
             OptimizationResult csv = JDogoAI.optimize(ledger, OptimizationOptions.builder()
@@ -178,10 +179,19 @@ public class JDogoAITest {
             assertTrue(csv.explanation().contains("PLAIN_CSV"), csv.explanation());
             assertEquals(res.rawPayload().substring(1), csv.rawPayload());
             assertEquals("", csv.instruction());
-            assertEquals("Data:\n" + csv.rawPayload() + "\n\nQuestion: Q", csv.formatPrompt("Q"));
+            assertEquals("Data:\n" + csv.rawPayload() + "\n\nQuestion: Q", csv.formatPrompt("Q")); // plain CSV: not an @ table, no count
             assertTrue(csv.netTokenSavings() > res.netTokenSavings());
             assertEquals(com.jdogo.core.doc.DocCodec.decode(res.rawPayload()), JDogoAI.decodePayload(csv.rawPayload()));
         }
+    }
+
+    @Test
+    public void countedLayoutLabelsOnlyRowTables() {
+        assertEquals("I\n\nData (2 rows):\n@a,b\n1,2\n3,4\n\nQuestion: Q", OptimizationResult.layoutCounted("I", "@a,b\n1,2\n3,4", "Q"));
+        assertEquals("Data (1 row):\n@:id\nx k=1\n\nQuestion: Q", OptimizationResult.layoutCounted("", "@:id\nx k=1", "Q"));
+        assertEquals(OptimizationResult.layout("I", "@=a,b\n1,2", "Q"), OptimizationResult.layoutCounted("I", "@=a,b\n1,2", "Q"));
+        assertEquals(OptimizationResult.layout("I", "[1,2]", "Q"), OptimizationResult.layoutCounted("I", "[1,2]", "Q"));
+        assertEquals(-1, OptimizationResult.tableRows("{\"a\":1}"));
     }
 
     @Test

@@ -7,7 +7,8 @@ import java.util.Locale;
 /**
  * Estimates the monthly LLM bill for sending a dataset as minified JSON versus JDogo AUTO.
  * <p>
- * Prompts use the benchmark layout ({@code [instruction]\n\nData:\n<payload>\n\nQuestion: <q>}). The
+ * Prompts use the benchmark layout ({@code [instruction]\n\nData:\n<payload>\n\nQuestion: <q>}; AUTO writes
+ * {@code Data (N rows):} for row tables). The
  * instruction and data form a stable prefix, so with provider prompt caching that prefix is billed at
  * the cached rate for the given share of calls; the question is always billed at the full input rate.
  * Output tokens are taken as equal for both formats: live runs measured similar answer lengths, but
@@ -58,7 +59,10 @@ public final class CostEstimator {
         // "Data:\n" before the payload and "\n\nQuestion: " before the question, for both formats.
         int layout = tokens("Data:\n", model) + tokens("\n\nQuestion: ", model);
         int jsonPrefix = r.originalTokens() + layout;
-        int jdogoPrefix = r.optimizedTokens() + r.instructionOverheadTokens() + layout
+        // AUTO labels row tables with their count ("Data (60 rows):\n"); count the label it really sends.
+        int rows = r.selectedFormat() == com.jdogo.api.FormatMode.JSON ? -1 : OptimizationResult.tableRows(r.rawPayload());
+        int label = rows < 0 ? tokens("Data:\n", model) : tokens("Data (" + rows + (rows == 1 ? " row" : " rows") + "):\n", model);
+        int jdogoPrefix = r.optimizedTokens() + r.instructionOverheadTokens() + label + tokens("\n\nQuestion: ", model)
                 + (r.instructionOverheadTokens() > 0 ? tokens("\n\n", model) : 0);
         Side json = side("JSON", jsonPrefix, qTokens, pricing, traffic);
         Side jdogo = side("JDOGO_AUTO", jdogoPrefix, qTokens, pricing, traffic);
