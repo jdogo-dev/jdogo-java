@@ -776,4 +776,16 @@ public final class JDogoAI {
                 chosenId
         );
     }
+
+    public static com.jdogo.ai.compute.JDogoCompute.ComputeResult runCompute(String expr, Object data) {
+        return com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data);
+    }
+
+    public static String parseComputeAnswer(String text) {
+        return com.jdogo.ai.compute.JDogoCompute.parseComputeAnswer(text);
+    }
+
+    public static String formatComputePrompt(String question, Object data, String view) {
+        return com.jdogo.ai.compute.JDogoCompute.formatComputePrompt(question, data, view);
+    }
 }

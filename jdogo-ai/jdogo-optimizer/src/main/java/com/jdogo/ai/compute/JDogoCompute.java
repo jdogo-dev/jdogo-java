@@ -1,0 +1,1057 @@
+package com.jdogo.ai.compute;
+
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * JDogo Compute Mode Engine (Java).
+ * Implements safe recursive descent parsing and deterministic evaluation
+ * of filter and aggregation expressions over structured tabular data.
+ * Zero execution of model text (no eval/scripting engine).
+ */
+public final class JDogoCompute {
+
+    public static final String COMPUTE_INSTRUCTION =
+            "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n" +
+            "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
+            "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
+            "Examples:\n" +
+            "  count where status = \"SHIPPED\"\n" +
+            "  sum(amount) where customer.city = \"Berlin\"\n" +
+            "  count where items.length >= 3\n" +
+            "Answer with one line: the expression only.";
+
+    public record ComputeResult(boolean ok, Double value, String error) {
+        public static ComputeResult success(Double val) {
+            return new ComputeResult(true, val, null);
+        }
+        public static ComputeResult failure(String err) {
+            return new ComputeResult(false, null, err);
+        }
+    }
+
+    public static class ParseException extends RuntimeException {
+        public ParseException(String msg) {
+            super(msg);
+        }
+    }
+
+    public static class EvalException extends RuntimeException {
+        public EvalException(String msg) {
+            super(msg);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // AST
+    // -----------------------------------------------------------------------
+
+    public sealed interface Cond permits Or, And, Not, Compare, In, IsNull, IsNotNull {}
+
+    public record Query(Agg agg, Cond cond) {}
+
+    public record Agg(String name, List<String> path) {}
+
+    public record Or(Cond left, Cond right) implements Cond {}
+
+    public record And(Cond left, Cond right) implements Cond {}
+
+    public record Not(Cond inner) implements Cond {}
+
+    public record Compare(List<String> path, String op, Object value) implements Cond {}
+
+    public record In(List<String> path, List<Object> values) implements Cond {}
+
+    public record IsNull(List<String> path) implements Cond {}
+
+    public record IsNotNull(List<String> path) implements Cond {}
+
+    // -----------------------------------------------------------------------
+    // Lexer
+    // -----------------------------------------------------------------------
+
+    public record Token(String type, Object value, int pos) {}
+
+    private static final Set<String> KEYWORDS = Set.of(
+            "count", "sum", "avg", "min", "max",
+            "where", "or", "and", "not", "in", "is",
+            "null", "true", "false"
+    );
+
+    public static List<Token> tokenize(String s) {
+        List<Token> tokens = new ArrayList<>();
+        int i = 0;
+        int n = s.length();
+
+        while (i < n) {
+            char c = s.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+                continue;
+            }
+            if (c == '(') {
+                tokens.add(new Token("LPAREN", "(", i++));
+            } else if (c == ')') {
+                tokens.add(new Token("RPAREN", ")", i++));
+            } else if (c == '[') {
+                tokens.add(new Token("LBRACKET", "[", i++));
+            } else if (c == ']') {
+                tokens.add(new Token("RBRACKET", "]", i++));
+            } else if (c == ',') {
+                tokens.add(new Token("COMMA", ",", i++));
+            } else if (c == '.') {
+                tokens.add(new Token("DOT", ".", i++));
+            } else if (c == '=') {
+                tokens.add(new Token("OP", "=", i++));
+            } else if (c == '!') {
+                if (i + 1 < n && s.charAt(i + 1) == '=') {
+                    tokens.add(new Token("OP", "!=", i));
+                    i += 2;
+                } else {
+                    throw new ParseException("Unexpected character '!' at pos " + i);
+                }
+            } else if (c == '<') {
+                if (i + 1 < n && s.charAt(i + 1) == '=') {
+                    tokens.add(new Token("OP", "<=", i));
+                    i += 2;
+                } else {
+                    tokens.add(new Token("OP", "<", i++));
+                }
+            } else if (c == '>') {
+                if (i + 1 < n && s.charAt(i + 1) == '=') {
+                    tokens.add(new Token("OP", ">=", i));
+                    i += 2;
+                } else {
+                    tokens.add(new Token("OP", ">", i++));
+                }
+            } else if (c == '"' || c == '\'') {
+                char quoteChar = c;
+                int start = i++;
+                StringBuilder sb = new StringBuilder();
+                while (i < n && s.charAt(i) != quoteChar) {
+                    if (s.charAt(i) == '\\' && i + 1 < n) {
+                        i++;
+                        sb.append(s.charAt(i));
+                    } else {
+                        sb.append(s.charAt(i));
+                    }
+                    i++;
+                }
+                if (i >= n) {
+                    throw new ParseException("Unterminated string literal at pos " + start);
+                }
+                i++; // closing quote
+                tokens.add(new Token("STRING", sb.toString(), start));
+            } else if (Character.isDigit(c) || (c == '-' && i + 1 < n && Character.isDigit(s.charAt(i + 1)))) {
+                int start = i++;
+                while (i < n && (Character.isDigit(s.charAt(i)) || s.charAt(i) == '.')) {
+                    i++;
+                }
+                String numStr = s.substring(start, i);
+                try {
+                    if (numStr.contains(".")) {
+                        tokens.add(new Token("NUMBER", Double.parseDouble(numStr), start));
+                    } else {
+                        tokens.add(new Token("NUMBER", Long.parseLong(numStr), start));
+                    }
+                } catch (NumberFormatException e) {
+                    throw new ParseException("Invalid number format at pos " + start);
+                }
+            } else if (Character.isLetter(c) || c == '_') {
+                int start = i++;
+                while (i < n && (Character.isLetterOrDigit(s.charAt(i)) || s.charAt(i) == '_')) {
+                    i++;
+                }
+                String word = s.substring(start, i);
+                String lower = word.toLowerCase(Locale.ROOT);
+                if (KEYWORDS.contains(lower)) {
+                    tokens.add(new Token(lower.toUpperCase(Locale.ROOT), lower, start));
+                } else {
+                    tokens.add(new Token("IDENT", word, start));
+                }
+            } else {
+                throw new ParseException("Unexpected character '" + c + "' at pos " + i);
+            }
+        }
+        tokens.add(new Token("EOF", "", n));
+        return tokens;
+    }
+
+    // -----------------------------------------------------------------------
+    // Parser
+    // -----------------------------------------------------------------------
+
+    public static class Parser {
+        private final List<Token> tokens;
+        private int pos = 0;
+        private int depth = 0;
+
+        public Parser(List<Token> tokens) {
+            this.tokens = tokens;
+        }
+
+        private Token current() {
+            return tokens.get(pos);
+        }
+
+        private String peekType() {
+            return current().type;
+        }
+
+        private Token consume(String expected) {
+            Token tok = current();
+            if (expected != null && !tok.type.equals(expected)) {
+                throw new ParseException("Expected " + expected + " but got " + tok.type + " at pos " + tok.pos);
+            }
+            pos++;
+            return tok;
+        }
+
+        public List<String> parsePath() {
+            Token tok = consume("IDENT");
+            if ("LBRACKET".equals(peekType())) {
+                consume("LBRACKET");
+                consume("RBRACKET");
+            }
+            List<String> parts = new ArrayList<>();
+            parts.add((String) tok.value);
+            while ("DOT".equals(peekType())) {
+                consume("DOT");
+                Token sub = consume("IDENT");
+                if ("LBRACKET".equals(peekType())) {
+                    consume("LBRACKET");
+                    consume("RBRACKET");
+                }
+                parts.add((String) sub.value);
+            }
+            return parts;
+        }
+
+        public Object parseValue() {
+            Token tok = current();
+            if ("STRING".equals(tok.type)) {
+                consume("STRING");
+                return tok.value;
+            }
+            if ("NUMBER".equals(tok.type)) {
+                consume("NUMBER");
+                return tok.value;
+            }
+            if ("TRUE".equals(tok.type)) {
+                consume("TRUE");
+                return Boolean.TRUE;
+            }
+            if ("FALSE".equals(tok.type)) {
+                consume("FALSE");
+                return Boolean.FALSE;
+            }
+            throw new ParseException("Expected value literal but got " + tok.type + " at pos " + tok.pos);
+        }
+
+        public Query parseQuery() {
+            Agg agg = parseAgg();
+            Cond cond = null;
+            if ("WHERE".equals(peekType())) {
+                consume("WHERE");
+                cond = parseCond();
+            }
+            if (!"EOF".equals(peekType())) {
+                throw new ParseException("Unexpected token after query at pos " + current().pos);
+            }
+            return new Query(agg, cond);
+        }
+
+        public Agg parseAgg() {
+            Token tok = current();
+            if ("COUNT".equals(tok.type)) {
+                consume("COUNT");
+                return new Agg("count", null);
+            }
+            if (Set.of("SUM", "AVG", "MIN", "MAX").contains(tok.type)) {
+                String name = (String) consume(tok.type).value;
+                consume("LPAREN");
+                List<String> path = parsePath();
+                consume("RPAREN");
+                return new Agg(name.toLowerCase(Locale.ROOT), path);
+            }
+            throw new ParseException("Expected aggregate function at pos " + tok.pos);
+        }
+
+        public Cond parseCond() {
+            Cond left = parseTerm();
+            while ("OR".equals(peekType())) {
+                consume("OR");
+                Cond right = parseTerm();
+                left = new Or(left, right);
+            }
+            return left;
+        }
+
+        public Cond parseTerm() {
+            Cond left = parseFactor();
+            while ("AND".equals(peekType())) {
+                consume("AND");
+                Cond right = parseFactor();
+                left = new And(left, right);
+            }
+            return left;
+        }
+
+        public Cond parseFactor() {
+            if ("NOT".equals(peekType())) {
+                consume("NOT");
+                depth++;
+                if (depth > 32) throw new ParseException("Expression nested too deeply");
+                Cond inner = parseFactor();
+                depth--;
+                return new Not(inner);
+            }
+            if ("LPAREN".equals(peekType())) {
+                consume("LPAREN");
+                depth++;
+                if (depth > 32) throw new ParseException("Expression nested too deeply");
+                Cond inner = parseCond();
+                consume("RPAREN");
+                depth--;
+                return inner;
+            }
+            return parseCompare();
+        }
+
+        public Cond parseCompare() {
+            List<String> path = parsePath();
+            Token tok = current();
+            if ("IS".equals(tok.type)) {
+                consume("IS");
+                if ("NOT".equals(peekType())) {
+                    consume("NOT");
+                    consume("NULL");
+                    return new IsNotNull(path);
+                }
+                consume("NULL");
+                return new IsNull(path);
+            }
+            if ("IN".equals(tok.type)) {
+                consume("IN");
+                consume("LBRACKET");
+                List<Object> values = new ArrayList<>();
+                values.add(parseValue());
+                while ("COMMA".equals(peekType())) {
+                    consume("COMMA");
+                    values.add(parseValue());
+                }
+                consume("RBRACKET");
+                return new In(path, values);
+            }
+            if ("OP".equals(tok.type)) {
+                String op = (String) consume("OP").value;
+                Object val = parseValue();
+                return new Compare(path, op, val);
+            }
+            throw new ParseException("Expected comparison operator at pos " + tok.pos);
+        }
+    }
+
+    public static Query parseExpression(String expr) {
+        if (expr != null && expr.length() > 2000) {
+            throw new ParseException("Expression too long");
+        }
+        List<Token> tokens = tokenize(expr);
+        Parser parser = new Parser(tokens);
+        return parser.parseQuery();
+    }
+
+    // -----------------------------------------------------------------------
+    // Evaluator
+    // -----------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    private static void validatePath(List<String> path, List<?> rows) {
+        if (path == null || path.isEmpty() || rows == null || rows.isEmpty()) return;
+        List<Object> currentLevel = new ArrayList<>(rows);
+        for (String curr : path) {
+            List<Object> nextLevel = new ArrayList<>();
+            boolean found = false;
+            for (Object obj : currentLevel) {
+                if (obj == null) continue;
+                if (obj instanceof Map<?, ?> map) {
+                    if (map.containsKey(curr)) {
+                        found = true;
+                        nextLevel.add(map.get(curr));
+                    }
+                } else if (obj instanceof List<?> list) {
+                    if ("length".equalsIgnoreCase(curr) || "size".equalsIgnoreCase(curr)) {
+                        found = true;
+                    }
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> itemMap && itemMap.containsKey(curr)) {
+                            found = true;
+                            nextLevel.add(itemMap.get(curr));
+                        }
+                    }
+                }
+            }
+            if (!found) {
+                throw new EvalException("Unknown column '" + curr + "'");
+            }
+            currentLevel = nextLevel;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> getPathValues(Object obj, List<String> path) {
+        if (obj == null) {
+            List<Object> r = new ArrayList<>();
+            r.add(null);
+            return r;
+        }
+        if (path.isEmpty()) {
+            List<Object> r = new ArrayList<>();
+            r.add(obj);
+            return r;
+        }
+        String curr = path.get(0);
+        List<String> rest = path.subList(1, path.size());
+
+        if (obj instanceof Map<?, ?> map) {
+            if (!map.containsKey(curr)) {
+                List<Object> r = new ArrayList<>();
+                r.add(null);
+                return r;
+            }
+            Object val = map.get(curr);
+            if (rest.isEmpty()) {
+                List<Object> r = new ArrayList<>();
+                r.add(val);
+                return r;
+            }
+            return getPathValues(val, rest);
+        } else if (obj instanceof List<?> list) {
+            if (path.size() == 1 && ("length".equalsIgnoreCase(curr) || "size".equalsIgnoreCase(curr))) {
+                if (list.isEmpty() || !(list.get(0) instanceof Map<?, ?> firstMap) || !firstMap.containsKey(curr)) {
+                    List<Object> r = new ArrayList<>();
+                    r.add((double) list.size());
+                    return r;
+                }
+            }
+            List<Object> res = new ArrayList<>();
+            for (Object item : list) {
+                res.addAll(getPathValues(item, path));
+            }
+            return res;
+        }
+        throw new EvalException("Cannot traverse path '" + curr + "' on non-object " + obj.getClass().getSimpleName());
+    }
+
+    private static boolean compareValues(Object a, String op, Object b) {
+        if (a == null || b == null) {
+            if ("=".equals(op)) return a == b;
+            if ("!=".equals(op)) return a != b;
+            return false;
+        }
+
+        boolean aIsNum = a instanceof Number && !(a instanceof Boolean);
+        boolean bIsNum = b instanceof Number && !(b instanceof Boolean);
+
+        if (aIsNum != bIsNum) {
+            throw new EvalException("Type mismatch: cannot compare " + a.getClass().getSimpleName() + " with " + b.getClass().getSimpleName());
+        }
+
+        if (a instanceof Boolean aBool || b instanceof Boolean bBool) {
+            if (!(a instanceof Boolean) || !(b instanceof Boolean)) {
+                throw new EvalException("Type mismatch: cannot compare boolean with " + b.getClass().getSimpleName());
+            }
+            boolean bVal = (Boolean) b;
+            boolean aVal = (Boolean) a;
+            if ("=".equals(op)) return aVal == bVal;
+            if ("!=".equals(op)) return aVal != bVal;
+            throw new EvalException("Unsupported operator '" + op + "' for booleans");
+        }
+
+        if (a instanceof String aStr && b instanceof String bStr) {
+            int cmp = aStr.compareTo(bStr);
+            return switch (op) {
+                case "=" -> cmp == 0;
+                case "!=" -> cmp != 0;
+                case "<" -> cmp < 0;
+                case "<=" -> cmp <= 0;
+                case ">" -> cmp > 0;
+                case ">=" -> cmp >= 0;
+                default -> throw new EvalException("Unsupported operator: " + op);
+            };
+        }
+
+        if (aIsNum && bIsNum) {
+            double aVal = ((Number) a).doubleValue();
+            double bVal = ((Number) b).doubleValue();
+            return switch (op) {
+                case "=" -> Double.compare(aVal, bVal) == 0;
+                case "!=" -> Double.compare(aVal, bVal) != 0;
+                case "<" -> aVal < bVal;
+                case "<=" -> aVal <= bVal;
+                case ">" -> aVal > bVal;
+                case ">=" -> aVal >= bVal;
+                default -> throw new EvalException("Unsupported operator: " + op);
+            };
+        }
+
+        throw new EvalException("Unsupported comparison between " + a.getClass().getSimpleName() + " and " + b.getClass().getSimpleName());
+    }
+
+    private static List<List<String>> getCondPaths(Cond c) {
+        if (c instanceof Compare cmp) return List.of(cmp.path());
+        if (c instanceof In inCond) return List.of(inCond.path());
+        if (c instanceof IsNull isNull) return List.of(isNull.path());
+        if (c instanceof IsNotNull isNotNull) return List.of(isNotNull.path());
+        if (c instanceof And andCond) {
+            List<List<String>> res = new ArrayList<>();
+            res.addAll(getCondPaths(andCond.left()));
+            res.addAll(getCondPaths(andCond.right()));
+            return res;
+        }
+        if (c instanceof Or orCond) {
+            List<List<String>> res = new ArrayList<>();
+            res.addAll(getCondPaths(orCond.left()));
+            res.addAll(getCondPaths(orCond.right()));
+            return res;
+        }
+        if (c instanceof Not notCond) {
+            return getCondPaths(notCond.inner());
+        }
+        return List.of();
+    }
+
+    private static List<Cond> flattenAnd(Cond c) {
+        if (c instanceof And andCond) {
+            List<Cond> res = new ArrayList<>();
+            res.addAll(flattenAnd(andCond.left()));
+            res.addAll(flattenAnd(andCond.right()));
+            return res;
+        }
+        return List.of(c);
+    }
+
+    private static boolean isItemCond(Cond c, String listName) {
+        List<List<String>> paths = getCondPaths(c);
+        if (paths.isEmpty()) return false;
+        for (List<String> p : paths) {
+            if (p.isEmpty() || !p.get(0).equals(listName)) return false;
+            if (p.size() < 2) return false;
+            if (p.size() == 2 && ("length".equalsIgnoreCase(p.get(1)) || "size".equalsIgnoreCase(p.get(1)))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean evalCond(Cond cond, Object row) {
+        if (cond instanceof Or orCond) {
+            return evalCond(orCond.left, row) || evalCond(orCond.right, row);
+        }
+        if (cond instanceof And andCond) {
+            List<Cond> conjuncts = flattenAnd(andCond);
+            Set<Cond> handled = Collections.newSetFromMap(new IdentityHashMap<>());
+            if (row instanceof Map<?, ?> map) {
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    String key = String.valueOf(entry.getKey());
+                    if (entry.getValue() instanceof List<?> list && !list.isEmpty()) {
+                        List<Cond> itemConds = new ArrayList<>();
+                        for (Cond c : conjuncts) {
+                            if (isItemCond(c, key)) itemConds.add(c);
+                        }
+                        if (itemConds.size() > 1) {
+                            boolean matchedAny = false;
+                            for (Object item : list) {
+                                Map<String, Object> subEnv = Collections.singletonMap(key, Collections.singletonList(item));
+                                boolean itemOk = true;
+                                for (Cond ic : itemConds) {
+                                    if (!evalCond(ic, subEnv)) {
+                                        itemOk = false;
+                                        break;
+                                    }
+                                }
+                                if (itemOk) {
+                                    matchedAny = true;
+                                    break;
+                                }
+                            }
+                            if (!matchedAny) return false;
+                            handled.addAll(itemConds);
+                        }
+                    }
+                }
+            }
+            for (Cond c : conjuncts) {
+                if (!handled.contains(c)) {
+                    if (!evalCond(c, row)) return false;
+                }
+            }
+            return true;
+        }
+        if (cond instanceof Not notCond) {
+            return !evalCond(notCond.inner, row);
+        }
+        if (cond instanceof Compare cmp) {
+            List<Object> vals = getPathValues(row, cmp.path);
+            for (Object v : vals) {
+                if (compareValues(v, cmp.op, cmp.value)) return true;
+            }
+            return false;
+        }
+        if (cond instanceof In inCond) {
+            List<Object> vals = getPathValues(row, inCond.path);
+            for (Object v : vals) {
+                if (v != null) {
+                    for (Object target : inCond.values) {
+                        if (compareValues(v, "=", target)) return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if (cond instanceof IsNull isNull) {
+            List<Object> vals = getPathValues(row, isNull.path);
+            for (Object v : vals) {
+                if (v == null) return true;
+            }
+            return false;
+        }
+        if (cond instanceof IsNotNull isNotNull) {
+            List<Object> vals = getPathValues(row, isNotNull.path);
+            for (Object v : vals) {
+                if (v != null) return true;
+            }
+            return false;
+        }
+        throw new EvalException("Unknown condition node");
+    }
+
+    private static List<Object> collectAggregateValues(Object row, List<String> aggPath, Cond cond) {
+        String topKey = aggPath.get(0);
+        if (row instanceof Map<?, ?> map && map.get(topKey) instanceof List<?> items) {
+            List<String> subPath = aggPath.subList(1, aggPath.size());
+            List<Object> res = new ArrayList<>();
+            for (Object item : items) {
+                boolean itemMatches = true;
+                if (cond != null) {
+                    try {
+                        itemMatches = evalCond(cond, Collections.singletonMap(topKey, Collections.singletonList(item)));
+                    } catch (Exception e) {
+                        itemMatches = true;
+                    }
+                }
+                if (itemMatches) {
+                    res.addAll(getPathValues(item, subPath));
+                }
+            }
+            return res;
+        }
+        return getPathValues(row, aggPath);
+    }
+
+    public static ComputeResult runCompute(String expr, Object data) {
+        if (expr != null && expr.length() > 2000) {
+            return ComputeResult.failure("Parse error: Expression too long");
+        }
+        List<?> rows;
+        if (data instanceof List<?> l) {
+            rows = l;
+        } else if (data instanceof Map<?, ?> m) {
+            rows = List.of(m);
+        } else {
+            return ComputeResult.failure("Data must be a list of records");
+        }
+
+        Query query;
+        try {
+            query = parseExpression(expr);
+        } catch (ParseException e) {
+            return ComputeResult.failure("Parse error: " + e.getMessage());
+        } catch (Throwable t) {
+            return ComputeResult.failure("Parse error: " + t.getMessage());
+        }
+
+        try {
+            String aggName = query.agg.name();
+
+            if (rows.isEmpty()) {
+                if ("count".equals(aggName)) return ComputeResult.success(0.0);
+                if ("sum".equals(aggName)) return ComputeResult.success(0.0);
+                if (Set.of("avg", "min", "max").contains(aggName)) return ComputeResult.success(null);
+            }
+
+            List<List<String>> pathsToValidate = new ArrayList<>();
+            if (query.agg.path() != null) pathsToValidate.add(query.agg.path());
+            if (query.cond != null) pathsToValidate.addAll(getCondPaths(query.cond));
+            for (List<String> p : pathsToValidate) {
+                validatePath(p, rows);
+            }
+
+            List<Object> matchingRows = new ArrayList<>();
+            for (Object r : rows) {
+                if (query.cond == null || evalCond(query.cond, r)) {
+                    matchingRows.add(r);
+                }
+            }
+
+            if ("count".equals(aggName)) {
+                return ComputeResult.success((double) matchingRows.size());
+            }
+
+            List<String> aggPath = query.agg.path();
+            if (aggPath == null) {
+                return ComputeResult.failure("Aggregate '" + aggName + "' requires path");
+            }
+
+            List<Double> values = new ArrayList<>();
+            for (Object r : matchingRows) {
+                List<Object> vals = collectAggregateValues(r, aggPath, query.cond);
+                for (Object v : vals) {
+                    if (v != null) {
+                        if (!(v instanceof Number) || v instanceof Boolean) {
+                            return ComputeResult.failure("Non-numeric value in " + aggName + ": " + v);
+                        }
+                        values.add(((Number) v).doubleValue());
+                    }
+                }
+            }
+
+            if ("sum".equals(aggName)) {
+                double sum = 0.0;
+                for (double d : values) sum += d;
+                return ComputeResult.success(sum);
+            }
+            if ("avg".equals(aggName)) {
+                if (values.isEmpty()) return ComputeResult.success(null);
+                double sum = 0.0;
+                for (double d : values) sum += d;
+                return ComputeResult.success(sum / values.size());
+            }
+            if ("min".equals(aggName)) {
+                if (values.isEmpty()) return ComputeResult.success(null);
+                double min = values.get(0);
+                for (double d : values) if (d < min) min = d;
+                return ComputeResult.success(min);
+            }
+            if ("max".equals(aggName)) {
+                if (values.isEmpty()) return ComputeResult.success(null);
+                double max = values.get(0);
+                for (double d : values) if (d > max) max = d;
+                return ComputeResult.success(max);
+            }
+
+            return ComputeResult.failure("Unknown aggregate: " + aggName);
+        } catch (EvalException e) {
+            return ComputeResult.failure(e.getMessage());
+        } catch (Throwable t) {
+            return ComputeResult.failure("Evaluation error: " + t.getMessage());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Schema Card Generator
+    // -----------------------------------------------------------------------
+
+    public static String generateSchemaCard(Object data) {
+        if (!(data instanceof List<?> list) || list.isEmpty()) {
+            return "Table: 0 rows\nColumns:";
+        }
+
+        int nRows = list.size();
+        List<String> lines = new ArrayList<>();
+        lines.add("Table: " + nRows + " rows");
+        lines.add("Columns:");
+
+        List<String> cols = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        int limit = Math.min(50, list.size());
+        for (int i = 0; i < limit; i++) {
+            explore(list.get(i), "", cols, seen);
+        }
+
+        for (String col : cols) {
+            if (col.endsWith("[]")) {
+                List<String> baseParts = List.of(col.substring(0, col.length() - 2).split("\\."));
+                List<Integer> lens = new ArrayList<>();
+                int nullCount = 0;
+                for (Object r : list) {
+                    Object v = getSingle(r, baseParts);
+                    if (v == null) {
+                        nullCount++;
+                    } else if (v instanceof List<?> l) {
+                        lens.add(l.size());
+                    } else {
+                        nullCount++;
+                    }
+                }
+                int minL = lens.isEmpty() ? 0 : Collections.min(lens);
+                int maxL = lens.isEmpty() ? 0 : Collections.max(lens);
+                String typeStr = "list of " + minL + ".." + maxL;
+                if (nullCount > 0) {
+                    typeStr += ", nulls: " + nullCount;
+                }
+                lines.add("- " + col + " (" + typeStr + ")");
+                continue;
+            }
+
+            List<String> parts = List.of(col.split("\\."));
+            List<Object> vals = new ArrayList<>();
+            for (Object r : list) {
+                vals.addAll(collectSchemaValues(r, parts));
+            }
+
+            int nullCount = 0;
+            if (col.contains("[]")) {
+                int idx = col.indexOf("[]");
+                List<String> listParts = List.of(col.substring(0, idx).split("\\."));
+                List<String> subParts = idx + 3 < col.length() ? List.of(col.substring(idx + 3).split("\\.")) : List.of();
+
+                for (Object r : list) {
+                    List<Object> currObjs = List.of(r);
+                    for (String p : listParts) {
+                        List<Object> nextObjs = new ArrayList<>();
+                        for (Object obj : currObjs) {
+                            if (obj instanceof Map<?, ?> m && m.containsKey(p)) {
+                                nextObjs.add(m.get(p));
+                            }
+                        }
+                        currObjs = nextObjs;
+                    }
+                    for (Object obj : currObjs) {
+                        if (obj instanceof List<?> l) {
+                            for (Object item : l) {
+                                List<Object> itemVals = collectSchemaValues(item, subParts);
+                                if (itemVals.isEmpty() || itemVals.stream().anyMatch(Objects::isNull)) {
+                                    nullCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (Object r : list) {
+                    List<Object> rowVals = collectSchemaValues(r, parts);
+                    if (rowVals.isEmpty() || rowVals.stream().anyMatch(Objects::isNull)) {
+                        nullCount++;
+                    }
+                }
+            }
+
+            List<Object> nonNullVals = vals.stream().filter(Objects::nonNull).toList();
+            String colType = "string";
+            String desc = "";
+
+            if (nonNullVals.isEmpty()) {
+                colType = "null";
+                desc = "null [all null]";
+            } else if (nonNullVals.stream().allMatch(v -> v instanceof Boolean)) {
+                colType = "boolean";
+                Set<Boolean> distinctSet = new TreeSet<>((Boolean a, Boolean b) -> a.compareTo(b));
+                for (Object v : nonNullVals) distinctSet.add((Boolean) v);
+                List<String> bVals = new ArrayList<>();
+                for (boolean b : distinctSet) bVals.add(b ? "true" : "false");
+                desc = "[" + String.join(", ", bVals) + "]";
+            } else if (nonNullVals.stream().allMatch(v -> v instanceof Number && !(v instanceof Boolean))) {
+                colType = "number";
+                double minV = ((Number) nonNullVals.get(0)).doubleValue();
+                double maxV = minV;
+                for (Object v : nonNullVals) {
+                    double d = ((Number) v).doubleValue();
+                    if (d < minV) minV = d;
+                    if (d > maxV) maxV = d;
+                }
+
+                Set<String> seenEx = new HashSet<>();
+                List<String> examples = new ArrayList<>();
+                for (Object v : nonNullVals) {
+                    String s = formatNumber((Number) v);
+                    if (!seenEx.contains(s)) {
+                        seenEx.add(s);
+                        examples.add(s);
+                        if (examples.size() == 3) break;
+                    }
+                }
+                desc = formatDouble(minV) + ".." + formatDouble(maxV) + " [e.g. " + String.join(", ", examples) + "]";
+            } else {
+                colType = "string";
+                Set<String> seenEx = new HashSet<>();
+                List<String> distinct = new ArrayList<>();
+                for (Object v : nonNullVals) {
+                    String s = String.valueOf(v);
+                    if (!seenEx.contains(s)) {
+                        seenEx.add(s);
+                        distinct.add(s);
+                    }
+                }
+                if (distinct.size() <= 30) {
+                    List<String> sortedD = new ArrayList<>(distinct);
+                    Collections.sort(sortedD);
+                    List<String> quoted = new ArrayList<>();
+                    for (String s : sortedD) quoted.add("\"" + escapeString(s) + "\"");
+                    desc = "[" + String.join(", ", quoted) + "]";
+                } else {
+                    List<String> examples = new ArrayList<>();
+                    for (int i = 0; i < Math.min(3, distinct.size()); i++) {
+                        examples.add("\"" + escapeString(distinct.get(i)) + "\"");
+                    }
+                    desc = distinct.size() + " values [e.g. " + String.join(", ", examples) + "]";
+                }
+            }
+
+            String typeDesc = (nullCount > 0) ? colType + ", nulls: " + nullCount : colType;
+            lines.add("- " + col + " (" + typeDesc + "): " + desc);
+        }
+
+        return String.join("\n", lines);
+    }
+
+    private static String formatNumber(Number num) {
+        if (num instanceof Long || num instanceof Integer) {
+            return num.toString();
+        }
+        return formatDouble(num.doubleValue());
+    }
+
+    private static String formatDouble(double d) {
+        if (d == (long) d) {
+            return String.valueOf((long) d);
+        }
+        return String.valueOf(d);
+    }
+
+    private static String escapeString(String s) {
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static Object getSingle(Object r, List<String> parts) {
+        if (r == null || parts.isEmpty()) return r;
+        String curr = parts.get(0);
+        if (curr.endsWith("[]")) {
+            curr = curr.substring(0, curr.length() - 2);
+        }
+        if (r instanceof Map<?, ?> map) {
+            return getSingle(map.get(curr), parts.subList(1, parts.size()));
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void explore(Object obj, String prefix, List<String> cols, Set<String> seen) {
+        if (obj instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                String k = String.valueOf(entry.getKey());
+                String p = prefix.isEmpty() ? k : prefix + "." + k;
+                Object v = entry.getValue();
+                if (v instanceof Map<?, ?>) {
+                    explore(v, p, cols, seen);
+                } else if (v instanceof List<?> list) {
+                    String listCol = p + "[]";
+                    if (!seen.contains(listCol)) {
+                        seen.add(listCol);
+                        cols.add(listCol);
+                    }
+                    if (!list.isEmpty() && list.get(0) instanceof Map<?, ?>) {
+                        explore(list.get(0), listCol, cols, seen);
+                    }
+                } else {
+                    if (!seen.contains(p)) {
+                        seen.add(p);
+                        cols.add(p);
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> collectSchemaValues(Object r, List<String> parts) {
+        if (r == null || parts.isEmpty()) return List.of();
+        String curr = parts.get(0);
+        List<String> rest = parts.subList(1, parts.size());
+        if (curr.endsWith("[]")) {
+            String base = curr.substring(0, curr.length() - 2);
+            if (r instanceof Map<?, ?> map) {
+                Object v = map.get(base);
+                if (v instanceof List<?> list) {
+                    List<Object> res = new ArrayList<>();
+                    for (Object item : list) {
+                        res.addAll(!rest.isEmpty() ? collectSchemaValues(item, rest) : Collections.singletonList(item));
+                    }
+                    return res;
+                }
+            }
+            return List.of();
+        } else {
+            if (r instanceof Map<?, ?> map) {
+                Object val = map.get(curr);
+                if (rest.isEmpty()) {
+                    return val != null ? List.of(val) : List.of();
+                }
+                return collectSchemaValues(val, rest);
+            }
+            return List.of();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Answer Parser
+    // -----------------------------------------------------------------------
+
+    public static String parseComputeAnswer(String text) {
+        if (text == null) return null;
+        String cleaned = text.trim();
+
+        // 1. Strip markdown code fences
+        Matcher fenceM = Pattern.compile("```(?:[a-zA-Z0-9_]*\\n)?([\\s\\S]*?)```").matcher(cleaned);
+        if (fenceM.find()) {
+            cleaned = fenceM.group(1).trim();
+        }
+
+        // 2. Line by line
+        for (String rawLine : cleaned.split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+
+            line = Pattern.compile("^(?:expression|query|answer)\\s*:\\s*", Pattern.CASE_INSENSITIVE).matcher(line).replaceAll("").trim();
+
+            try {
+                parseExpression(line);
+                return line;
+            } catch (Exception ignored) {}
+
+            Matcher m = Pattern.compile("\\b(count(?:\\s+where\\s+.*)?|(?:sum|avg|min|max)\\s*\\(.*?\\)(?:\\s+where\\s+.*)?)", Pattern.CASE_INSENSITIVE).matcher(line);
+            if (m.find()) {
+                String candidate = m.group(1).trim();
+                String[] tokensInLine = candidate.split("\\s+");
+                for (int k = tokensInLine.length; k > 0; k--) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int j = 0; j < k; j++) {
+                        if (j > 0) sb.append(" ");
+                        sb.append(tokensInLine[j]);
+                    }
+                    String subCand = sb.toString().replaceAll("[\\s.;,-]+$", "");
+                    try {
+                        parseExpression(subCand);
+                        return subCand;
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+        return null;
+    }
+
+    public static String formatComputePrompt(String question, Object data, String view) {
+        String qStr = question != null ? question.trim() : "";
+        if ("schema".equalsIgnoreCase(view) || view == null) {
+            String card = generateSchemaCard(data);
+            return COMPUTE_INSTRUCTION + "\n\nSchema:\n" + card + "\n\nQuestion: " + qStr;
+        } else if ("full".equalsIgnoreCase(view)) {
+            String fullDataPrompt = com.jdogo.ai.JDogoAI.formatQueryPrompt("", data);
+            String dataBlock = fullDataPrompt.split("\n\nQuestion:")[0].trim();
+            return COMPUTE_INSTRUCTION + "\n\n" + dataBlock + "\n\nQuestion: " + qStr;
+        }
+        throw new IllegalArgumentException("Unknown view: " + view + ". Expected 'schema' or 'full'.");
+    }
+}
