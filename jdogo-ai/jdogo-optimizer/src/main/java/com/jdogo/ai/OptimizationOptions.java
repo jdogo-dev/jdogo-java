@@ -13,6 +13,9 @@ public class OptimizationOptions {
     private final EncodingType encodingType;
     private final String question;
     private final boolean plainCsv;
+    private final boolean groundCounts;
+    private final String idColumn;
+    private final int groundMaxRows;
 
     private OptimizationOptions(Builder builder) {
         this.model = builder.model;
@@ -25,6 +28,9 @@ public class OptimizationOptions {
         this.encodingType = builder.encodingType;
         this.question = builder.question;
         this.plainCsv = builder.plainCsv;
+        this.groundCounts = builder.groundCounts;
+        this.idColumn = builder.idColumn;
+        this.groundMaxRows = builder.groundMaxRows;
     }
 
     public static Builder builder() {
@@ -48,6 +54,9 @@ public class OptimizationOptions {
      * Off by default until live runs confirm plain CSV is read as accurately as the instructed table.
      */
     public boolean plainCsv() { return plainCsv; }
+    public boolean groundCounts() { return groundCounts; }
+    public String idColumn() { return idColumn; }
+    public int groundMaxRows() { return groundMaxRows; }
 
     public static final class Builder {
         private String model = "gpt-4o";
@@ -60,6 +69,24 @@ public class OptimizationOptions {
         private EncodingType encodingType = EncodingType.O200K_BASE;
         private String question;
         private boolean plainCsv;
+        private boolean groundCounts = false;
+        private String idColumn = null;
+        private int groundMaxRows = 200;
+
+        public Builder groundCounts(boolean groundCounts) {
+            this.groundCounts = groundCounts;
+            return this;
+        }
+
+        public Builder idColumn(String idColumn) {
+            this.idColumn = idColumn;
+            return this;
+        }
+
+        public Builder groundMaxRows(int groundMaxRows) {
+            this.groundMaxRows = groundMaxRows;
+            return this;
+        }
 
         public Builder plainCsv(boolean plainCsv) {
             this.plainCsv = plainCsv;
