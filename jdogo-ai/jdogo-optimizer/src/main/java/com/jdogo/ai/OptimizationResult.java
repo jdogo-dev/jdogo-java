@@ -23,7 +23,9 @@ public record OptimizationResult(
         String explanation,
         Map<String, CandidateMetric> candidateMetrics,
         String instruction,
-        String rawPayload
+        String rawPayload,
+        OptimizationOptions options,
+        String chosenIdColumn
 ) {
     public record CandidateMetric(
             String strategyName,
@@ -47,11 +49,33 @@ public record OptimizationResult(
             MeasurementMethod measurementMethod,
             long encodingLatencyNanos,
             String explanation,
+            Map<String, CandidateMetric> candidateMetrics,
+            String instruction,
+            String rawPayload
+    ) {
+        this(selectedFormat, encodedPayload, originalBytes, optimizedBytes, originalTokens, optimizedTokens,
+                instructionOverheadTokens, netTokenSavings, netTokenSavingsPercent, measurementMethod,
+                encodingLatencyNanos, explanation, candidateMetrics, instruction, rawPayload, null, null);
+    }
+
+    public OptimizationResult(
+            FormatMode selectedFormat,
+            String encodedPayload,
+            int originalBytes,
+            int optimizedBytes,
+            int originalTokens,
+            int optimizedTokens,
+            int instructionOverheadTokens,
+            int netTokenSavings,
+            double netTokenSavingsPercent,
+            MeasurementMethod measurementMethod,
+            long encodingLatencyNanos,
+            String explanation,
             Map<String, CandidateMetric> candidateMetrics
     ) {
         this(selectedFormat, encodedPayload, originalBytes, optimizedBytes, originalTokens, optimizedTokens,
                 instructionOverheadTokens, netTokenSavings, netTokenSavingsPercent, measurementMethod,
-                encodingLatencyNanos, explanation, candidateMetrics, "", encodedPayload);
+                encodingLatencyNanos, explanation, candidateMetrics, "", encodedPayload, null, null);
     }
 
     public OptimizationResult(
@@ -70,7 +94,7 @@ public record OptimizationResult(
     ) {
         this(selectedFormat, encodedPayload, originalBytes, optimizedBytes, originalTokens, optimizedTokens,
                 instructionOverheadTokens, netTokenSavings, netTokenSavingsPercent, measurementMethod,
-                encodingLatencyNanos, explanation, Map.of(), "", encodedPayload);
+                encodingLatencyNanos, explanation, Map.of(), "", encodedPayload, null, null);
     }
 
     /**
@@ -79,13 +103,31 @@ public record OptimizationResult(
      * <p>
      * Instruction and data form a stable prefix, so providers with prompt caching can reuse it
      * across different questions over the same data.
+     * When grounding is enabled in options, eligible count questions are rewritten to list IDs.
      *
      * @param question the user or evaluation prompt question
      * @return structured, token-optimized prompt string
      */
     public String formatPrompt(String question) {
+        return formatPrompt(question, this.options);
+    }
+
+    /**
+     * Formats prompt with optional explicit options override.
+     */
+    public String formatPrompt(String question, OptimizationOptions opts) {
         String data = (rawPayload != null && !rawPayload.isEmpty()) ? rawPayload : encodedPayload;
-        return selectedFormat == FormatMode.JSON ? layout(instruction, data, question) : layoutCounted(instruction, data, question);
+        String qToUse = question != null ? question.strip() : "";
+        if (opts != null && opts.groundCounts() && JDogoAI.isCountQuestion(qToUse)) {
+            int rows = tableRows(data);
+            if (rows > 0 && rows <= opts.groundMaxRows()) {
+                String idCol = opts.idColumn() != null ? opts.idColumn() : this.chosenIdColumn;
+                if (idCol != null) {
+                    qToUse = JDogoAI.ground(qToUse, idCol);
+                }
+            }
+        }
+        return selectedFormat == FormatMode.JSON ? layout(instruction, data, qToUse) : layoutCounted(instruction, data, qToUse);
     }
 
     /** Previous layout ([Instruction]\n\n[Question]\n\nData:\n[Payload]), kept for reproducing older runs. */

@@ -10,6 +10,8 @@ import com.jdogo.core.mapper.JDogoCoreMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Unified public entry point for adaptive AI serialization and token minimization.
@@ -28,6 +30,127 @@ public final class JDogoAI {
     public static final String JDOGO_INSTRUCTION =
             "The following data is formatted in JDogo (compact tabular format): '@' specifies column headers, " +
             "rows are newline-separated, and '~' represents null.";
+
+    public record GroundedAnswer(Integer count, List<String> ids, boolean consistent) {}
+
+    private static final Pattern COUNT_Q = Pattern.compile("\\bhow\\s+many\\b|^\\s*count\\b|\\b(?:total\\s+)?number\\s+of\\s+\\w+s\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NOT_COUNT = Pattern.compile("\\b(?:phone|account|order|serial|tracking|reference|invoice|version|"
+            + "street|house|room|seat|model|part|id)\\s+number\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ALREADY_LISTS = Pattern.compile("\\b(?:list|enumerate|which|ids?)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRAILING = Pattern.compile("\\s*(?:respond|reply|answer)\\s+with\\s+only\\b[^.?!]*[.?!]?\\s*$", Pattern.CASE_INSENSITIVE);
+
+    public static boolean isCountQuestion(String q) {
+        if (q == null) return false;
+        return COUNT_Q.matcher(q).find() && !NOT_COUNT.matcher(q).find() && !ALREADY_LISTS.matcher(q).find();
+    }
+
+    public static String ground(String q, String idCol) {
+        if (q == null) return "";
+        String qClean = TRAILING.matcher(q).replaceAll("").stripTrailing();
+        if (!qClean.endsWith("?") && !qClean.endsWith(".")) {
+            qClean += "?";
+        }
+        return qClean + " First list the " + idCol + " of every matching row, separated by commas. Then write a final line exactly: Count: <number>";
+    }
+
+    public static GroundedAnswer parseGroundedAnswer(String text) {
+        if (text == null) {
+            return new GroundedAnswer(null, List.of(), false);
+        }
+        String t = text.replaceAll("[*`]", "");
+        Matcher m = Pattern.compile("\\bcount\\s*[:=]\\s*(-?\\d+)\\b", Pattern.CASE_INSENSITIVE).matcher(t);
+        Integer count = null;
+        int lastStart = -1;
+        while (m.find()) {
+            count = Integer.parseInt(m.group(1));
+            lastStart = m.start();
+        }
+        String head = (lastStart >= 0) ? t.substring(0, lastStart) : t;
+        head = Pattern.compile("(?m)^\\s*[A-Za-z][\\w ]{0,40}:\\s*").matcher(head).replaceAll("");
+        List<String> ids = new ArrayList<>();
+        for (String s : head.split("[,\\n]")) {
+            String trimmed = s.trim();
+            if (trimmed.isEmpty()) continue;
+            String clean = trimmed.replaceAll("^[ .:]+|[ .:]+$", "");
+            if (trimmed.length() <= 64 && !clean.contains(" ")) {
+                ids.add(trimmed);
+            }
+        }
+        boolean consistent = count != null && count == new HashSet<>(ids).size();
+        return new GroundedAnswer(count, Collections.unmodifiableList(ids), consistent);
+    }
+
+    public static String findIdColumn(Object data, String idColumn) {
+        if (!(data instanceof List<?> list) || list.isEmpty() || !(list.get(0) instanceof Map<?, ?> firstRow)) {
+            if (idColumn != null) {
+                throw new IllegalArgumentException("id_column '" + idColumn + "' not found in data");
+            }
+            return null;
+        }
+        Set<String> colNames = new LinkedHashSet<>();
+        for (Object key : firstRow.keySet()) {
+            if (key != null) colNames.add(key.toString());
+        }
+        if (idColumn != null) {
+            if (!colNames.contains(idColumn)) {
+                throw new IllegalArgumentException("id_column '" + idColumn + "' not found in data");
+            }
+            return idColumn;
+        }
+        for (String col : colNames) {
+            String lower = col.toLowerCase(Locale.ROOT);
+            if (lower.equals("id") || lower.endsWith("_id") || col.endsWith("Id")) {
+                Set<String> seen = new HashSet<>();
+                boolean valid = true;
+                for (Object rowObj : list) {
+                    if (!(rowObj instanceof Map<?, ?> rowMap)) {
+                        valid = false;
+                        break;
+                    }
+                    Object val = rowMap.get(col);
+                    if (val == null || (val instanceof String s && s.isEmpty())
+                            || (val instanceof Double d && d.isNaN()) || (val instanceof Float f && f.isNaN())) {
+                        valid = false;
+                        break;
+                    }
+                    String strVal = String.valueOf(val);
+                    if (!seen.add(strVal)) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid && seen.size() == list.size()) {
+                    return col;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static String formatQueryPrompt(String question, Object data) {
+        return formatQueryPrompt(question, data, null);
+    }
+
+    public static String formatQueryPrompt(String question, Object data, OptimizationOptions options) {
+        OptimizationOptions opts = options != null ? options : OptimizationOptions.builder().build();
+        String body = DocCodec.encodeLegibleKeys(data, question);
+        int rows = OptimizationResult.tableRows(body);
+        String qToUse = question != null ? question.strip() : "";
+        if (opts.groundCounts() && isCountQuestion(qToUse) && rows > 0 && rows <= opts.groundMaxRows()) {
+            String chosenId = findIdColumn(data, opts.idColumn());
+            if (chosenId != null) {
+                qToUse = ground(qToUse, chosenId);
+            }
+        } else if (opts.idColumn() != null && data instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof Map<?, ?> m) {
+            if (!m.containsKey(opts.idColumn())) {
+                throw new IllegalArgumentException("id_column '" + opts.idColumn() + "' not found in data");
+            }
+        }
+        if (opts.plainCsv() && isPlainTable(body)) {
+            return "Data:\n" + body.substring(1) + "\n\nQuestion: " + (qToUse.isEmpty() ? question : qToUse);
+        }
+        return OptimizationResult.layoutCounted(instructionFor(body), body, qToUse.isEmpty() ? question : qToUse);
+    }
 
     /**
      * Plain-language instruction that explains only the header features the payload actually uses.
@@ -320,6 +443,11 @@ public final class JDogoAI {
         int baseTokens = jsonTokenRes.tokenCount();
         int baseBytes = jsonBytes.length;
 
+        String chosenId = null;
+        if (options.groundCounts() || options.idColumn() != null) {
+            chosenId = findIdColumn(data, options.idColumn());
+        }
+
         if (data == null) {
             return new OptimizationResult(
                     FormatMode.JSON,
@@ -587,7 +715,8 @@ public final class JDogoAI {
             if (netTokens <= 0) {
                 return fallbackJson(jsonPayload, baseTokens, baseBytes, jsonTokenRes,
                         String.format(Locale.US, "Auto selected JSON: format instructions overhead (%d tokens) negated payload token savings (%d vs %d JSON)",
-                                selectedInstrTokens, selectedRawTokens, baseTokens));
+                                selectedInstrTokens, selectedRawTokens, baseTokens),
+                        options, chosenId);
             }
         }
 
@@ -616,11 +745,17 @@ public final class JDogoAI {
                 explanation,
                 candidateMetrics,
                 selectedInstr,
-                selectedPayload
+                selectedPayload,
+                options,
+                chosenId
         );
     }
 
     private static OptimizationResult fallbackJson(String json, int tokens, int bytes, TokenCountResult tokenRes, String reason) {
+        return fallbackJson(json, tokens, bytes, tokenRes, reason, null, null);
+    }
+
+    private static OptimizationResult fallbackJson(String json, int tokens, int bytes, TokenCountResult tokenRes, String reason, OptimizationOptions options, String chosenId) {
         return new OptimizationResult(
                 FormatMode.JSON,
                 json,
@@ -636,7 +771,9 @@ public final class JDogoAI {
                 reason,
                 Map.of("JSON", new OptimizationResult.CandidateMetric("JSON", tokens, 0, tokens, bytes, 0L)),
                 "",
-                json
+                json,
+                options,
+                chosenId
         );
     }
 }

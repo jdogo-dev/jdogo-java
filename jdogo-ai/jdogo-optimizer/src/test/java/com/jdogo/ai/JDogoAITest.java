@@ -287,4 +287,100 @@ public class JDogoAITest {
         assertTrue(res.formatPrompt(q).startsWith("Data is a CSV table of 30 rows:"), res.formatPrompt(q));
         assertTrue(res.formatPrompt(q).endsWith("\n\nQuestion: " + q));
     }
+
+    @Test
+    public void testGroundingCountDetection() {
+        assertTrue(JDogoAI.isCountQuestion("How many users are in Legal?"));
+        assertTrue(JDogoAI.isCountQuestion("How many orders were paid?"));
+        assertTrue(JDogoAI.isCountQuestion("How many users are valid?"));
+        assertTrue(JDogoAI.isCountQuestion("Count the FAILED transactions."));
+        assertTrue(JDogoAI.isCountQuestion("Number of items in Hardware?"));
+
+        assertFalse(JDogoAI.isCountQuestion("What is the phone number of user 1?"));
+        assertFalse(JDogoAI.isCountQuestion("What is the order number of the last row?"));
+        assertFalse(JDogoAI.isCountQuestion("Which users are in Legal?"));
+        assertFalse(JDogoAI.isCountQuestion("List the ids of users in Legal."));
+    }
+
+    @Test
+    public void testGroundingRewriteAndOptions() {
+        List<Map<String, Object>> users = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) {
+            Map<String, Object> u = new LinkedHashMap<>();
+            u.put("id", i);
+            u.put("name", "User_" + i);
+            u.put("dept", i % 2 == 0 ? "Legal" : "Engineering");
+            users.add(u);
+        }
+
+        String qCount = "How many users are in Legal? Respond with only the count.";
+        OptimizationResult optUngrounded = JDogoAI.optimize(users, OptimizationOptions.builder().groundCounts(false).build());
+        OptimizationResult optGrounded = JDogoAI.optimize(users, OptimizationOptions.builder().groundCounts(true).build());
+
+        String promptUngrounded = optUngrounded.formatPrompt(qCount);
+        String promptGrounded = optGrounded.formatPrompt(qCount);
+
+        assertTrue(promptGrounded.contains("First list the id of every matching row, separated by commas. Then write a final line exactly: Count: <number>"));
+        assertFalse(promptGrounded.contains("Respond with only the count"));
+
+        // Data block byte identity
+        String dataUngrounded = promptUngrounded.substring(0, promptUngrounded.indexOf("\n\nQuestion:"));
+        String dataGrounded = promptGrounded.substring(0, promptGrounded.indexOf("\n\nQuestion:"));
+        assertEquals(dataUngrounded, dataGrounded);
+
+        // Cap check: 201 rows
+        List<Map<String, Object>> bigUsers = new ArrayList<>();
+        for (int i = 1; i <= 201; i++) {
+            Map<String, Object> u = new LinkedHashMap<>();
+            u.put("id", i);
+            u.put("val", i);
+            bigUsers.add(u);
+        }
+        OptimizationResult optBig = JDogoAI.optimize(bigUsers, OptimizationOptions.builder().groundCounts(true).build());
+        assertFalse(optBig.formatPrompt(qCount).contains("Count: <number>"));
+
+        // Table without ID
+        List<Map<String, Object>> noId = List.of(Map.of("name", "A", "val", 1), Map.of("name", "B", "val", 2));
+        OptimizationResult optNoId = JDogoAI.optimize(noId, OptimizationOptions.builder().groundCounts(true).build());
+        assertFalse(optNoId.formatPrompt(qCount).contains("Count: <number>"));
+
+        // Custom idColumn (with enough rows to select JDogo over JSON fallback)
+        List<Map<String, Object>> custom = new ArrayList<>();
+        for (int i = 1; i <= 10; i++) {
+            custom.add(Map.of("sku", "SKU-" + i, "val", i));
+        }
+        OptimizationResult optCustom = JDogoAI.optimize(custom, OptimizationOptions.builder().groundCounts(true).idColumn("sku").build());
+        assertTrue(optCustom.formatPrompt(qCount).contains("First list the sku of every matching row"));
+
+        // Invalid idColumn throws IllegalArgumentException
+        assertThrows(IllegalArgumentException.class, () -> {
+            JDogoAI.optimize(custom, OptimizationOptions.builder().groundCounts(true).idColumn("missing").build());
+        });
+    }
+
+    @Test
+    public void testParseGroundedAnswer() {
+        JDogoAI.GroundedAnswer a1 = JDogoAI.parseGroundedAnswer("**Count: 7**");
+        assertEquals(7, a1.count());
+        assertTrue(a1.ids().isEmpty());
+        assertFalse(a1.consistent());
+
+        JDogoAI.GroundedAnswer a2 = JDogoAI.parseGroundedAnswer("TX_1, TX_2\nCount: 2");
+        assertEquals(2, a2.count());
+        assertEquals(List.of("TX_1", "TX_2"), a2.ids());
+        assertTrue(a2.consistent());
+
+        JDogoAI.GroundedAnswer a3 = JDogoAI.parseGroundedAnswer("TX_1, TX_2\nCount: 3");
+        assertEquals(3, a3.count());
+        assertFalse(a3.consistent());
+
+        JDogoAI.GroundedAnswer a4 = JDogoAI.parseGroundedAnswer("I think 5");
+        assertNull(a4.count());
+        assertFalse(a4.consistent());
+
+        JDogoAI.GroundedAnswer a5 = JDogoAI.parseGroundedAnswer("Matching IDs: TX_1, TX_2\n\nCount: 2");
+        assertEquals(2, a5.count());
+        assertEquals(List.of("TX_1", "TX_2"), a5.ids());
+        assertTrue(a5.consistent());
+    }
 }
