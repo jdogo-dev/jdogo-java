@@ -288,17 +288,72 @@ public final class JDogoCompute {
 
         public Query parseQuery() {
             Token tok = current();
+            String order = "top";
+            boolean hasOrder = false;
+            if (Set.of("TOP", "BOTTOM").contains(tok.type)) {
+                Token orderTok = consume();
+                order = ((String) orderTok.value).toLowerCase(Locale.ROOT);
+                hasOrder = true;
+                if ("NUMBER".equals(peekType())) {
+                    Token numTok = consume();
+                    if (!Long.valueOf(1).equals(numTok.value) && !Double.valueOf(1.0).equals(numTok.value)) {
+                        throw new ParseException("group by only supports top/bottom 1; got " + numTok.value);
+                    }
+                }
+            }
+
+            Token t = current();
+            Cond cond = null;
             AggExpr agg;
-            if (Set.of("GROUP", "TOP", "BOTTOM").contains(tok.type)) {
-                agg = parseGroupBy();
+
+            if ("GROUP".equals(t.type)) {
+                consume("GROUP");
+                consume("BY");
+                List<String> groupPath = parsePath();
+                consume("WITH");
+                Agg subAgg = parseAgg();
+                if (!Set.of("count", "sum", "avg").contains(subAgg.name())) {
+                    throw new ParseException("group by only supports count, sum, avg; got " + subAgg.name());
+                }
+                if ("WHERE".equals(peekType())) {
+                    consume("WHERE");
+                    cond = parseCond();
+                }
+                agg = new GroupBy(groupPath, subAgg, order);
             } else {
                 agg = parseAgg();
+                if ("WHERE".equals(peekType())) {
+                    consume("WHERE");
+                    cond = parseCond();
+                }
+                if ("GROUP".equals(peekType())) {
+                    consume("GROUP");
+                    consume("BY");
+                    List<String> groupPath = parsePath();
+                    Agg subAgg;
+                    if ("WITH".equals(peekType())) {
+                        consume("WITH");
+                        subAgg = parseAgg();
+                    } else {
+                        if (!(agg instanceof Agg)) {
+                            throw new ParseException("sub-aggregate must be an Agg");
+                        }
+                        subAgg = (Agg) agg;
+                    }
+                    if (!Set.of("count", "sum", "avg").contains(subAgg.name())) {
+                        throw new ParseException("group by only supports count, sum, avg; got " + subAgg.name());
+                    }
+                    if ("WHERE".equals(peekType())) {
+                        consume("WHERE");
+                        Cond c2 = parseCond();
+                        cond = (cond != null) ? new And(cond, c2) : c2;
+                    }
+                    agg = new GroupBy(groupPath, subAgg, order);
+                } else if (hasOrder) {
+                    throw new ParseException(order + " only supported with group by");
+                }
             }
-            Cond cond = null;
-            if ("WHERE".equals(peekType())) {
-                consume("WHERE");
-                cond = parseCond();
-            }
+
             if (!"EOF".equals(peekType())) {
                 throw new ParseException("Unexpected token after query at pos " + current().pos);
             }
@@ -309,6 +364,12 @@ public final class JDogoCompute {
             String order = "top";
             if (Set.of("TOP", "BOTTOM").contains(peekType())) {
                 order = ((String) consume().value).toLowerCase(Locale.ROOT);
+                if ("NUMBER".equals(peekType())) {
+                    Token numTok = consume();
+                    if (!Long.valueOf(1).equals(numTok.value) && !Double.valueOf(1.0).equals(numTok.value)) {
+                        throw new ParseException("group by only supports top/bottom 1; got " + numTok.value);
+                    }
+                }
             }
             consume("GROUP");
             consume("BY");
