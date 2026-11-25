@@ -13,26 +13,25 @@ import java.util.regex.Pattern;
 public final class JDogoCompute {
 
     public static final String COMPUTE_INSTRUCTION =
-            "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n" +
+            "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | [top|bottom] group by col with count|sum(col)|avg(col).\n" +
             "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
             "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
             "Examples:\n" +
             "  count where status = \"SHIPPED\"\n" +
-            "  count distinct(department)\n" +
-            "  group by department with count where active = false\n" +
-            "  sum(amount) where customer.city = \"Berlin\"\n" +
+            "  count distinct(city)\n" +
+            "  group by team with sum(points)\n" +
+            "  count where items.length >= 3\n" +
             "Answer with one line: the expression only.";
 
     public static final String COMPUTE_ROUTING_INSTRUCTION =
-            "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n" +
+            "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col).\n" +
             "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
             "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
             "Examples:\n" +
             "  count where status = \"SHIPPED\"\n" +
-            "  count distinct(department)\n" +
-            "  group by department with count where active = false\n" +
-            "  sum(amount) where customer.city = \"Berlin\"\n" +
-            "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as percentage/ratios or row arithmetic like price * qty), answer: NEED_ROWS.\n" +
+            "  count distinct(city)\n" +
+            "  count where items.length >= 3\n" +
+            "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n" +
             "Answer with one line: the expression only, or NEED_ROWS.";
 
     private static final Pattern NEED_ROWS_RE = Pattern.compile("\\bNEED_ROWS\\b", Pattern.CASE_INSENSITIVE);
@@ -237,8 +236,17 @@ public final class JDogoCompute {
             return tok;
         }
 
+        private Token consumeIdent() {
+            Token tok = current();
+            if ("IDENT".equals(tok.type) || Set.of("GROUP", "BY", "TOP", "BOTTOM", "WITH", "DISTINCT").contains(tok.type)) {
+                pos++;
+                return tok;
+            }
+            throw new ParseException("Expected identifier but got " + tok.type + " at pos " + tok.pos);
+        }
+
         public List<String> parsePath() {
-            Token tok = consume("IDENT");
+            Token tok = consumeIdent();
             if ("LBRACKET".equals(peekType())) {
                 consume("LBRACKET");
                 consume("RBRACKET");
@@ -247,7 +255,7 @@ public final class JDogoCompute {
             parts.add((String) tok.value);
             while ("DOT".equals(peekType())) {
                 consume("DOT");
-                Token sub = consume("IDENT");
+                Token sub = consumeIdent();
                 if ("LBRACKET".equals(peekType())) {
                     consume("LBRACKET");
                     consume("RBRACKET");
@@ -436,6 +444,18 @@ public final class JDogoCompute {
         List<Token> tokens = tokenize(expr);
         Parser parser = new Parser(tokens);
         return parser.parseQuery();
+    }
+
+    public static boolean isGroupByQuery(String expr) {
+        if (expr == null || expr.isBlank()) {
+            return false;
+        }
+        try {
+            Query q = parseExpression(expr);
+            return q.agg() instanceof GroupBy;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -873,17 +893,28 @@ public final class JDogoCompute {
                 }
 
                 boolean isTop = "top".equalsIgnoreCase(g.order());
-                groupScores.sort((a, b) -> {
-                    if (isTop) {
-                        int cmp = Double.compare(b.score(), a.score());
-                        if (cmp != 0) return cmp;
-                        return Integer.compare(a.idx(), b.idx());
-                    } else {
-                        int cmp = Double.compare(a.score(), b.score());
-                        if (cmp != 0) return cmp;
-                        return Integer.compare(a.idx(), b.idx());
+                if (isTop) {
+                    groupScores.sort((a, b) -> Double.compare(b.score(), a.score()));
+                } else {
+                    groupScores.sort((a, b) -> Double.compare(a.score(), b.score()));
+                }
+
+                double winningScore = groupScores.get(0).score();
+                List<GroupScore> tied = new ArrayList<>();
+                for (GroupScore gs : groupScores) {
+                    if (Math.abs(gs.score() - winningScore) < 1e-9) {
+                        tied.add(gs);
                     }
-                });
+                }
+                if (tied.size() > 1) {
+                    tied.sort(Comparator.comparingInt(GroupScore::idx));
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < tied.size(); i++) {
+                        if (i > 0) sb.append(", ");
+                        sb.append(tied.get(i).key());
+                    }
+                    return ComputeResult.failure("Tie between groups: " + sb);
+                }
 
                 return ComputeResult.success(groupScores.get(0).key());
             }
@@ -1188,8 +1219,15 @@ public final class JDogoCompute {
     // Answer Parser
     // -----------------------------------------------------------------------
 
+    public static String formatRoutingPrompt(String question, Object data) {
+        String qStr = question != null ? question.trim() : "";
+        String card = generateSchemaCard(data);
+        return COMPUTE_ROUTING_INSTRUCTION + "\n\n" + card + "\n\nQuestion: " + qStr;
+    }
+
     public static String parseComputeAnswer(String text) {
         if (text == null) return null;
+        if (isNeedRows(text)) return null;
         String cleaned = text.trim();
 
         // 1. Strip markdown code fences
