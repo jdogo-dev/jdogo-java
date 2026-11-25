@@ -777,12 +777,19 @@ public final class JDogoAI {
         );
     }
 
+    public static final String COMPUTE_INSTRUCTION = com.jdogo.ai.compute.JDogoCompute.COMPUTE_INSTRUCTION;
+    public static final String COMPUTE_ROUTING_INSTRUCTION = com.jdogo.ai.compute.JDogoCompute.COMPUTE_ROUTING_INSTRUCTION;
+
     public static com.jdogo.ai.compute.JDogoCompute.ComputeResult runCompute(String expr, Object data) {
         return com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data);
     }
 
     public static String parseComputeAnswer(String text) {
         return com.jdogo.ai.compute.JDogoCompute.parseComputeAnswer(text);
+    }
+
+    public static boolean isNeedRows(String text) {
+        return com.jdogo.ai.compute.JDogoCompute.isNeedRows(text);
     }
 
     public static String formatComputePrompt(String question, Object data, String view) {
