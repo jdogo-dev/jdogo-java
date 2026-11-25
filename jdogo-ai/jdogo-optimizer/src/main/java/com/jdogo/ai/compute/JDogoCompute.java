@@ -13,24 +13,26 @@ import java.util.regex.Pattern;
 public final class JDogoCompute {
 
     public static final String COMPUTE_INSTRUCTION =
-            "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n" +
+            "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n" +
             "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
             "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
             "Examples:\n" +
             "  count where status = \"SHIPPED\"\n" +
+            "  count distinct(department)\n" +
+            "  group by department with count where active = false\n" +
             "  sum(amount) where customer.city = \"Berlin\"\n" +
-            "  count where items.length >= 3\n" +
             "Answer with one line: the expression only.";
 
     public static final String COMPUTE_ROUTING_INSTRUCTION =
-            "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n" +
+            "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n" +
             "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
             "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
             "Examples:\n" +
             "  count where status = \"SHIPPED\"\n" +
+            "  count distinct(department)\n" +
+            "  group by department with count where active = false\n" +
             "  sum(amount) where customer.city = \"Berlin\"\n" +
-            "  count where items.length >= 3\n" +
-            "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n" +
+            "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as percentage/ratios or row arithmetic like price * qty), answer: NEED_ROWS.\n" +
             "Answer with one line: the expression only, or NEED_ROWS.";
 
     private static final Pattern NEED_ROWS_RE = Pattern.compile("\\bNEED_ROWS\\b", Pattern.CASE_INSENSITIVE);
@@ -40,8 +42,8 @@ public final class JDogoCompute {
         return NEED_ROWS_RE.matcher(text).find();
     }
 
-    public record ComputeResult(boolean ok, Double value, String error) {
-        public static ComputeResult success(Double val) {
+    public record ComputeResult(boolean ok, Object value, String error) {
+        public static ComputeResult success(Object val) {
             return new ComputeResult(true, val, null);
         }
         public static ComputeResult failure(String err) {
@@ -67,9 +69,13 @@ public final class JDogoCompute {
 
     public sealed interface Cond permits Or, And, Not, Compare, In, IsNull, IsNotNull {}
 
-    public record Query(Agg agg, Cond cond) {}
+    public sealed interface AggExpr permits Agg, GroupBy {}
 
-    public record Agg(String name, List<String> path) {}
+    public record Query(AggExpr agg, Cond cond) {}
+
+    public record Agg(String name, List<String> path) implements AggExpr {}
+
+    public record GroupBy(List<String> groupPath, Agg agg, String order) implements AggExpr {}
 
     public record Or(Cond left, Cond right) implements Cond {}
 
@@ -94,7 +100,8 @@ public final class JDogoCompute {
     private static final Set<String> KEYWORDS = Set.of(
             "count", "sum", "avg", "min", "max",
             "where", "or", "and", "not", "in", "is",
-            "null", "true", "false"
+            "null", "true", "false",
+            "distinct", "group", "by", "with", "top", "bottom"
     );
 
     public static List<Token> tokenize(String s) {
@@ -217,6 +224,10 @@ public final class JDogoCompute {
             return current().type;
         }
 
+        private Token consume() {
+            return consume(null);
+        }
+
         private Token consume(String expected) {
             Token tok = current();
             if (expected != null && !tok.type.equals(expected)) {
@@ -268,7 +279,13 @@ public final class JDogoCompute {
         }
 
         public Query parseQuery() {
-            Agg agg = parseAgg();
+            Token tok = current();
+            AggExpr agg;
+            if (Set.of("GROUP", "TOP", "BOTTOM").contains(tok.type)) {
+                agg = parseGroupBy();
+            } else {
+                agg = parseAgg();
+            }
             Cond cond = null;
             if ("WHERE".equals(peekType())) {
                 consume("WHERE");
@@ -280,18 +297,59 @@ public final class JDogoCompute {
             return new Query(agg, cond);
         }
 
+        public GroupBy parseGroupBy() {
+            String order = "top";
+            if (Set.of("TOP", "BOTTOM").contains(peekType())) {
+                order = ((String) consume().value).toLowerCase(Locale.ROOT);
+            }
+            consume("GROUP");
+            consume("BY");
+            List<String> groupPath = parsePath();
+            consume("WITH");
+            Agg subAgg = parseAgg();
+            if (!Set.of("count", "sum", "avg").contains(subAgg.name())) {
+                throw new ParseException("group by only supports count, sum, avg; got " + subAgg.name());
+            }
+            return new GroupBy(groupPath, subAgg, order);
+        }
+
         public Agg parseAgg() {
             Token tok = current();
             if ("COUNT".equals(tok.type)) {
                 consume("COUNT");
+                if ("DISTINCT".equals(peekType())) {
+                    consume("DISTINCT");
+                    consume("LPAREN");
+                    List<String> path = parsePath();
+                    consume("RPAREN");
+                    return new Agg("count_distinct", path);
+                } else if ("LPAREN".equals(peekType())) {
+                    consume("LPAREN");
+                    if ("DISTINCT".equals(peekType())) {
+                        consume("DISTINCT");
+                        List<String> path = parsePath();
+                        consume("RPAREN");
+                        return new Agg("count_distinct", path);
+                    } else if ("RPAREN".equals(peekType())) {
+                        consume("RPAREN");
+                        return new Agg("count", null);
+                    } else {
+                        List<String> path = parsePath();
+                        consume("RPAREN");
+                        return new Agg("count", path);
+                    }
+                }
                 return new Agg("count", null);
             }
             if (Set.of("SUM", "AVG", "MIN", "MAX").contains(tok.type)) {
-                String name = (String) consume(tok.type).value;
+                String name = ((String) consume(tok.type).value).toLowerCase(Locale.ROOT);
                 consume("LPAREN");
+                if ("DISTINCT".equals(peekType())) {
+                    throw new ParseException("distinct is only supported with count");
+                }
                 List<String> path = parsePath();
                 consume("RPAREN");
-                return new Agg(name.toLowerCase(Locale.ROOT), path);
+                return new Agg(name, path);
             }
             throw new ParseException("Expected aggregate function at pos " + tok.pos);
         }
@@ -691,16 +749,27 @@ public final class JDogoCompute {
         }
 
         try {
-            String aggName = query.agg.name();
+            String aggName;
+            if (query.agg instanceof Agg a) {
+                aggName = a.name();
+            } else if (query.agg instanceof GroupBy) {
+                aggName = "group_by";
+            } else {
+                return ComputeResult.failure("Unknown query target");
+            }
 
             if (rows.isEmpty()) {
-                if ("count".equals(aggName)) return ComputeResult.success(0.0);
-                if ("sum".equals(aggName)) return ComputeResult.success(0.0);
-                if (Set.of("avg", "min", "max").contains(aggName)) return ComputeResult.success(null);
+                if (Set.of("count", "count_distinct", "sum").contains(aggName)) return ComputeResult.success(0.0);
+                if (Set.of("avg", "min", "max", "group_by").contains(aggName)) return ComputeResult.success(null);
             }
 
             List<List<String>> pathsToValidate = new ArrayList<>();
-            if (query.agg.path() != null) pathsToValidate.add(query.agg.path());
+            if (query.agg instanceof GroupBy g) {
+                pathsToValidate.add(g.groupPath());
+                if (g.agg().path() != null) pathsToValidate.add(g.agg().path());
+            } else if (query.agg instanceof Agg a) {
+                if (a.path() != null) pathsToValidate.add(a.path());
+            }
             if (query.cond != null) pathsToValidate.addAll(getCondPaths(query.cond));
             for (List<String> p : pathsToValidate) {
                 validatePath(p, rows);
@@ -717,7 +786,109 @@ public final class JDogoCompute {
                 return ComputeResult.success((double) matchingRows.size());
             }
 
-            List<String> aggPath = query.agg.path();
+            if ("count_distinct".equals(aggName)) {
+                Agg a = (Agg) query.agg;
+                List<String> aggPath = a.path();
+                if (aggPath == null) {
+                    return ComputeResult.failure("count distinct requires column path");
+                }
+                Set<Object> uniqueVals = new HashSet<>();
+                for (Object r : matchingRows) {
+                    List<Object> vals = collectAggregateValues(r, aggPath, query.cond);
+                    for (Object v : vals) {
+                        if (v != null) {
+                            if (v instanceof Number num && num.doubleValue() == Math.rint(num.doubleValue())) {
+                                v = Long.valueOf(num.longValue());
+                            }
+                            uniqueVals.add(Map.entry(v.getClass().getName(), v));
+                        }
+                    }
+                }
+                return ComputeResult.success((double) uniqueVals.size());
+            }
+
+            if (query.agg instanceof GroupBy g) {
+                Map<Object, List<Object>> groups = new LinkedHashMap<>();
+                for (Object r : matchingRows) {
+                    List<Object> gVals = getPathValues(r, g.groupPath());
+                    for (Object gVal : gVals) {
+                        if (gVal != null) {
+                            groups.computeIfAbsent(gVal, k -> new ArrayList<>()).add(r);
+                        }
+                    }
+                }
+
+                if (groups.isEmpty()) {
+                    return ComputeResult.success(null);
+                }
+
+                String subAggName = g.agg().name();
+                List<String> subAggPath = g.agg().path();
+
+                record GroupScore(Object key, double score, int idx) {}
+                List<GroupScore> groupScores = new ArrayList<>();
+                int gIdx = 0;
+
+                for (Map.Entry<Object, List<Object>> entry : groups.entrySet()) {
+                    Object gKey = entry.getKey();
+                    List<Object> gRows = entry.getValue();
+                    int currIdx = gIdx++;
+                    Double score = null;
+
+                    if ("count".equals(subAggName)) {
+                        score = (double) gRows.size();
+                    } else {
+                        List<Double> vals = new ArrayList<>();
+                        for (Object r : gRows) {
+                            List<Object> rowVals = collectAggregateValues(r, subAggPath, query.cond);
+                            for (Object v : rowVals) {
+                                if (v != null) {
+                                    if (!(v instanceof Number) || v instanceof Boolean) {
+                                        return ComputeResult.failure("Non-numeric value in " + subAggName + ": " + v);
+                                    }
+                                    vals.add(((Number) v).doubleValue());
+                                }
+                            }
+                        }
+                        if (vals.isEmpty()) {
+                            score = "sum".equals(subAggName) ? 0.0 : null;
+                        } else if ("sum".equals(subAggName)) {
+                            double s = 0.0;
+                            for (double d : vals) s += d;
+                            score = s;
+                        } else if ("avg".equals(subAggName)) {
+                            double s = 0.0;
+                            for (double d : vals) s += d;
+                            score = s / vals.size();
+                        }
+                    }
+
+                    if (score != null) {
+                        groupScores.add(new GroupScore(gKey, score, currIdx));
+                    }
+                }
+
+                if (groupScores.isEmpty()) {
+                    return ComputeResult.success(null);
+                }
+
+                boolean isTop = "top".equalsIgnoreCase(g.order());
+                groupScores.sort((a, b) -> {
+                    if (isTop) {
+                        int cmp = Double.compare(b.score(), a.score());
+                        if (cmp != 0) return cmp;
+                        return Integer.compare(a.idx(), b.idx());
+                    } else {
+                        int cmp = Double.compare(a.score(), b.score());
+                        if (cmp != 0) return cmp;
+                        return Integer.compare(a.idx(), b.idx());
+                    }
+                });
+
+                return ComputeResult.success(groupScores.get(0).key());
+            }
+
+            List<String> aggPath = ((Agg) query.agg).path();
             if (aggPath == null) {
                 return ComputeResult.failure("Aggregate '" + aggName + "' requires path");
             }
