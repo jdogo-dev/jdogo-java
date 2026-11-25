@@ -795,4 +795,142 @@ public final class JDogoAI {
     public static String formatComputePrompt(String question, Object data, String view) {
         return com.jdogo.ai.compute.JDogoCompute.formatComputePrompt(question, data, view);
     }
+
+    public record AskResult(
+            Object answer,
+            String route,
+            String expression,
+            Map<String, Integer> tokens,
+            boolean fallbackUsed,
+            String fallbackReason,
+            String rawReply
+    ) {}
+
+    @FunctionalInterface
+    public interface LLMCaller {
+        Object call(String prompt);
+    }
+
+    private static Map.Entry<String, Map<String, Integer>> unpackLlmResponse(Object resp) {
+        if (resp == null) {
+            return Map.entry("", Collections.emptyMap());
+        }
+        if (resp instanceof String s) {
+            return Map.entry(s.trim(), Collections.emptyMap());
+        }
+        String content = "";
+        Map<String, Integer> tokens = new LinkedHashMap<>();
+        if (resp instanceof Map<?, ?> m) {
+            Object c = m.get("content");
+            if (c == null) c = m.get("text");
+            if (c == null) c = m.get("answer");
+            content = c != null ? c.toString().trim() : m.toString().trim();
+
+            Object tok = m.get("tokens");
+            if (tok == null) tok = m.get("usage");
+            if (tok instanceof Map<?, ?> tokMap) {
+                for (Map.Entry<?, ?> entry : tokMap.entrySet()) {
+                    if (entry.getValue() instanceof Number n) {
+                        tokens.put(entry.getKey().toString(), n.intValue());
+                    }
+                }
+            } else if (tok instanceof Number n) {
+                tokens.put("total_tokens", n.intValue());
+            }
+        } else {
+            content = resp.toString().trim();
+        }
+        return Map.entry(content, Collections.unmodifiableMap(tokens));
+    }
+
+    private static Map<String, Integer> mergeTokens(Map<String, Integer> t1, Map<String, Integer> t2) {
+        if ((t1 == null || t1.isEmpty()) && (t2 == null || t2.isEmpty())) {
+            return Collections.emptyMap();
+        }
+        Map<String, Integer> merged = new LinkedHashMap<>();
+        if (t1 != null) {
+            for (Map.Entry<String, Integer> e : t1.entrySet()) {
+                merged.put(e.getKey(), merged.getOrDefault(e.getKey(), 0) + e.getValue());
+            }
+        }
+        if (t2 != null) {
+            for (Map.Entry<String, Integer> e : t2.entrySet()) {
+                merged.put(e.getKey(), merged.getOrDefault(e.getKey(), 0) + e.getValue());
+            }
+        }
+        return Collections.unmodifiableMap(merged);
+    }
+
+    public static AskResult ask(String question, Object data, LLMCaller llm) {
+        return ask(question, data, llm, true);
+    }
+
+    public static AskResult ask(String question, Object data, LLMCaller llm, boolean fallbackEnabled) {
+        String qClean = question != null ? question.trim() : "";
+
+        // Step 1: Routing prompt with schema card
+        String routingPrompt = formatComputePrompt(qClean, data, "schema");
+        Object resp1 = llm.call(routingPrompt);
+        var entry1 = unpackLlmResponse(resp1);
+        String reply1 = entry1.getKey();
+        Map<String, Integer> tokens1 = entry1.getValue();
+
+        // Check for NEED_ROWS
+        if (isNeedRows(reply1)) {
+            if (!fallbackEnabled) {
+                return new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1);
+            }
+            String fallbackPrompt = formatQueryPrompt(qClean, data);
+            Object resp2 = llm.call(fallbackPrompt);
+            var entry2 = unpackLlmResponse(resp2);
+            return new AskResult(
+                    entry2.getKey(),
+                    "rows",
+                    null,
+                    mergeTokens(tokens1, entry2.getValue()),
+                    true,
+                    "need_rows",
+                    entry2.getKey()
+            );
+        }
+
+        // Check for valid compute expression
+        String expr = parseComputeAnswer(reply1);
+        String fallbackReason = null;
+        if (expr != null) {
+            com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = runCompute(expr, data);
+            if (compRes.ok()) {
+                return new AskResult(
+                        compRes.value(),
+                        "compute",
+                        expr,
+                        tokens1,
+                        false,
+                        null,
+                        reply1
+                );
+            }
+            fallbackReason = "execution_error";
+        } else {
+            fallbackReason = "unparseable";
+        }
+
+        if (!fallbackEnabled) {
+            return new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1);
+        }
+
+        // Fallback to plain JDogo rows
+        String fallbackPrompt = formatQueryPrompt(qClean, data);
+        Object resp2 = llm.call(fallbackPrompt);
+        var entry2 = unpackLlmResponse(resp2);
+        return new AskResult(
+                entry2.getKey(),
+                "rows",
+                expr,
+                mergeTokens(tokens1, entry2.getValue()),
+                true,
+                fallbackReason,
+                entry2.getKey()
+        );
+    }
 }
