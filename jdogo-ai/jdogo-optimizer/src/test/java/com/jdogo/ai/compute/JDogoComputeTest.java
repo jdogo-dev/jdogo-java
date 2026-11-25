@@ -56,8 +56,14 @@ public class JDogoComputeTest {
         assertThat(JDogoCompute.parseComputeAnswer("```\ncount where dept = \"Legal\"\n```"))
                 .isEqualTo("count where dept = \"Legal\"");
 
-        assertThat(JDogoCompute.parseComputeAnswer("Expression: count where dept = \"Legal\" (this counts)"))
+        assertThat(JDogoCompute.parseComputeAnswer("Expression: count where dept = \"Legal\""))
                 .isEqualTo("count where dept = \"Legal\"");
+        assertThat(JDogoCompute.parseComputeAnswer("Expression: count where dept = \"Legal\" (this counts)"))
+                .isNull();
+        assertThat(JDogoCompute.parseComputeAnswer("We need to count the rows."))
+                .isNull();
+        assertThat(JDogoCompute.parseComputeAnswer("count where status = \"SETTLED\" - count where status = \"FAILED\""))
+                .isNull();
     }
 
     @Test

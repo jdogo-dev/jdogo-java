@@ -22,6 +22,24 @@ public final class JDogoCompute {
             "  count where items.length >= 3\n" +
             "Answer with one line: the expression only.";
 
+    public static final String COMPUTE_ROUTING_INSTRUCTION =
+            "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n" +
+            "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
+            "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
+            "Examples:\n" +
+            "  count where status = \"SHIPPED\"\n" +
+            "  sum(amount) where customer.city = \"Berlin\"\n" +
+            "  count where items.length >= 3\n" +
+            "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n" +
+            "Answer with one line: the expression only, or NEED_ROWS.";
+
+    private static final Pattern NEED_ROWS_RE = Pattern.compile("\\bNEED_ROWS\\b", Pattern.CASE_INSENSITIVE);
+
+    public static boolean isNeedRows(String text) {
+        if (text == null) return false;
+        return NEED_ROWS_RE.matcher(text).find();
+    }
+
     public record ComputeResult(boolean ok, Double value, String error) {
         public static ComputeResult success(Double val) {
             return new ComputeResult(true, val, null);
@@ -1016,28 +1034,22 @@ public final class JDogoCompute {
 
             line = Pattern.compile("^(?:expression|query|answer)\\s*:\\s*", Pattern.CASE_INSENSITIVE).matcher(line).replaceAll("").trim();
 
+            if (line.startsWith("`") && line.endsWith("`") && line.length() >= 2) {
+                line = line.substring(1, line.length() - 1).trim();
+            }
+            if (line.endsWith(".")) {
+                line = line.substring(0, line.length() - 1).trim();
+            }
+            if (line.startsWith("`") && line.endsWith("`") && line.length() >= 2) {
+                line = line.substring(1, line.length() - 1).trim();
+            }
+
+            if (line.isEmpty()) continue;
+
             try {
                 parseExpression(line);
                 return line;
             } catch (Exception ignored) {}
-
-            Matcher m = Pattern.compile("\\b(count(?:\\s+where\\s+.*)?|(?:sum|avg|min|max)\\s*\\(.*?\\)(?:\\s+where\\s+.*)?)", Pattern.CASE_INSENSITIVE).matcher(line);
-            if (m.find()) {
-                String candidate = m.group(1).trim();
-                String[] tokensInLine = candidate.split("\\s+");
-                for (int k = tokensInLine.length; k > 0; k--) {
-                    StringBuilder sb = new StringBuilder();
-                    for (int j = 0; j < k; j++) {
-                        if (j > 0) sb.append(" ");
-                        sb.append(tokensInLine[j]);
-                    }
-                    String subCand = sb.toString().replaceAll("[\\s.;,-]+$", "");
-                    try {
-                        parseExpression(subCand);
-                        return subCand;
-                    } catch (Exception ignored) {}
-                }
-            }
         }
         return null;
     }
