@@ -796,6 +796,14 @@ public final class JDogoAI {
         return com.jdogo.ai.compute.JDogoCompute.formatComputePrompt(question, data, view);
     }
 
+    public static String formatRoutingPrompt(String question, Object data) {
+        return com.jdogo.ai.compute.JDogoCompute.formatRoutingPrompt(question, data);
+    }
+
+    public static boolean isGroupByQuery(String expr) {
+        return com.jdogo.ai.compute.JDogoCompute.isGroupByQuery(expr);
+    }
+
     public record AskResult(
             Object answer,
             String route,
@@ -862,14 +870,18 @@ public final class JDogoAI {
     }
 
     public static AskResult ask(String question, Object data, LLMCaller llm) {
-        return ask(question, data, llm, true);
+        return ask(question, data, llm, true, false);
     }
 
     public static AskResult ask(String question, Object data, LLMCaller llm, boolean fallbackEnabled) {
+        return ask(question, data, llm, fallbackEnabled, false);
+    }
+
+    public static AskResult ask(String question, Object data, LLMCaller llm, boolean fallbackEnabled, boolean allowGroupBy) {
         String qClean = question != null ? question.trim() : "";
 
         // Step 1: Routing prompt with schema card
-        String routingPrompt = formatComputePrompt(qClean, data, "schema");
+        String routingPrompt = formatRoutingPrompt(qClean, data);
         Object resp1 = llm.call(routingPrompt);
         var entry1 = unpackLlmResponse(resp1);
         String reply1 = entry1.getKey();
@@ -898,19 +910,23 @@ public final class JDogoAI {
         String expr = parseComputeAnswer(reply1);
         String fallbackReason = null;
         if (expr != null) {
-            com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = runCompute(expr, data);
-            if (compRes.ok()) {
-                return new AskResult(
-                        compRes.value(),
-                        "compute",
-                        expr,
-                        tokens1,
-                        false,
-                        null,
-                        reply1
-                );
+            if (!allowGroupBy && isGroupByQuery(expr)) {
+                fallbackReason = "group_by_disabled";
+            } else {
+                com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = runCompute(expr, data);
+                if (compRes.ok()) {
+                    return new AskResult(
+                            compRes.value(),
+                            "compute",
+                            expr,
+                            tokens1,
+                            false,
+                            null,
+                            reply1
+                    );
+                }
+                fallbackReason = "execution_error";
             }
-            fallbackReason = "execution_error";
         } else {
             fallbackReason = "unparseable";
         }

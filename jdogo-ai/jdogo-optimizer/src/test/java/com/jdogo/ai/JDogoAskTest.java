@@ -30,7 +30,7 @@ public class JDogoAskTest {
 
         JDogoAI.AskResult res = JDogoAI.ask("How many engineers?", SAMPLE_DATA, mockLlm);
         assertThat(calls).hasSize(1);
-        assertThat(calls.get(0)).contains("Schema:");
+        assertThat(calls.get(0)).isEqualTo(com.jdogo.ai.compute.JDogoCompute.formatRoutingPrompt("How many engineers?", SAMPLE_DATA));
         assertThat(res.route()).isEqualTo("compute");
         assertThat(((Number) res.answer()).doubleValue()).isEqualTo(2.0);
         assertThat(res.fallbackUsed()).isFalse();
@@ -51,7 +51,7 @@ public class JDogoAskTest {
 
         JDogoAI.AskResult res = JDogoAI.ask("Which department has the most active users?", SAMPLE_DATA, mockLlm);
         assertThat(prompts).hasSize(2);
-        assertThat(prompts.get(0)).contains("Schema:");
+        assertThat(prompts.get(0)).isEqualTo(com.jdogo.ai.compute.JDogoCompute.formatRoutingPrompt("Which department has the most active users?", SAMPLE_DATA));
         assertThat(prompts.get(1)).contains("Data (4 rows):");
         assertThat(res.route()).isEqualTo("rows");
         assertThat(res.answer()).isEqualTo("Engineering has 2 active members.");
@@ -111,5 +111,40 @@ public class JDogoAskTest {
         assertThat(res.answer()).isNull();
         assertThat(res.fallbackUsed()).isFalse();
         assertThat(res.fallbackReason()).isEqualTo("need_rows");
+    }
+
+    @Test
+    public void testAskGroupByFallsBackByDefault() {
+        List<String> prompts = new ArrayList<>();
+        JDogoAI.LLMCaller mockLlm = prompt -> {
+            prompts.add(prompt);
+            if (prompts.size() == 1) {
+                return "group by dept with count";
+            }
+            return "Engineering has 2 members.";
+        };
+
+        JDogoAI.AskResult res = JDogoAI.ask("Which department has the most users?", SAMPLE_DATA, mockLlm);
+        assertThat(prompts).hasSize(2);
+        assertThat(res.route()).isEqualTo("rows");
+        assertThat(res.fallbackUsed()).isTrue();
+        assertThat(res.fallbackReason()).isEqualTo("group_by_disabled");
+        assertThat(res.answer()).isEqualTo("Engineering has 2 members.");
+    }
+
+    @Test
+    public void testAskGroupByRunsWhenAllowed() {
+        List<String> prompts = new ArrayList<>();
+        JDogoAI.LLMCaller mockLlm = prompt -> {
+            prompts.add(prompt);
+            return "group by dept with count";
+        };
+
+        JDogoAI.AskResult res = JDogoAI.ask("Which department has the most users?", SAMPLE_DATA, mockLlm, true, true);
+        assertThat(prompts).hasSize(1);
+        assertThat(res.route()).isEqualTo("compute");
+        assertThat(res.fallbackUsed()).isFalse();
+        assertThat(res.fallbackReason()).isNull();
+        assertThat(res.answer()).isEqualTo("Engineering");
     }
 }
