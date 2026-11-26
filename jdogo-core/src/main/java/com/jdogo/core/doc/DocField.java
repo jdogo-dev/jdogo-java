@@ -52,7 +52,7 @@ public class DocField {
         if (v instanceof String s) {
             return s.length() > 1 || DocEscaper.needsQuoteValue(s, false, false);
         }
-        if (v instanceof Boolean) return true;
+        if (v instanceof Boolean) return false; // ",true" is one token, ",^," two or three: see DocCodec
         if (v instanceof Number n) {
             if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
                 long l = n.longValue();

@@ -54,14 +54,18 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
 
     public JDogoStreamWriter writeHeader(List<String> names) throws IOException {
         if (headerWritten) throw new IllegalStateException("Header has already been written");
+        if (names.isEmpty()) throw new IllegalArgumentException("a table needs at least one column");
+        if (new HashSet<>(names).size() != names.size()) throw new IllegalArgumentException("column names must be unique");
         this.fieldNames = new ArrayList<>(names);
         this.prevVals = new Object[names.size()];
+        Arrays.fill(this.prevVals, NO_VALUE);
 
-        out.write('@');
+        StringBuilder sb = new StringBuilder("@");
         for (int i = 0; i < names.size(); i++) {
-            if (i > 0) out.write(',');
-            out.write(names.get(i));
+            if (i > 0) sb.append(',');
+            DocEscaper.writeKey(sb, names.get(i)); // keys such as "a,b" or "$ref" are quoted, as the codec writes them
         }
+        out.write(sb.toString());
         headerWritten = true;
         if (autoFlush) out.flush();
         return this;
@@ -72,6 +76,7 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         if (schema == null) throw new IllegalArgumentException("schema must not be null");
         this.fieldNames = new ArrayList<>(schema.getFieldNames());
         this.prevVals = new Object[fieldNames.size()];
+        Arrays.fill(this.prevVals, NO_VALUE);
         this.fields = schema.fields();
         out.write(schema.getHeader());
         headerWritten = true;
@@ -82,6 +87,13 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
     public JDogoStreamWriter writeRow(Map<String, ?> row) throws IOException {
         if (!headerWritten) {
             writeHeader(new ArrayList<>(row.keySet()));
+        }
+        for (Object k : row.keySet()) {
+            if (!fieldNames.contains(k)) throw new IllegalArgumentException("row has a key that is not a column: " + k);
+        }
+        if (fieldNames.size() == 1 && !row.containsKey(fieldNames.get(0))) {
+            // The row would be a blank line, which every reader skips.
+            throw new IllegalArgumentException("a row with none of the columns cannot be written in a one-column table");
         }
         out.write('\n');
         boolean started = false;
@@ -126,29 +138,22 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
             return;
         }
 
-        if (rleRepeat && prevVals != null && colIdx < prevVals.length && prevVals[colIdx] != null && Objects.equals(prevVals[colIdx], v) && isRepeatShorter(v)) {
+        Object prev = prevVals != null && colIdx < prevVals.length ? prevVals[colIdx] : NO_VALUE;
+        if (rleRepeat && prev != NO_VALUE && prev != null && Objects.equals(prev, v) && isRepeatShorter(v)) {
             out.write('^');
             return;
         }
 
-        if (v instanceof String s) {
-            writeDirectString(out, s);
+        // Strings, doubles and every other type use the codec's own cell writer, so number-like strings ("007"),
+        // "", "null", line breaks, NaN and exponents are written exactly as DocCodec.encode writes them.
+        if (fields != null && colIdx >= 0 && colIdx < fields.length) {
+            out.write(DocCodec.writeLeafCell(fields[colIdx], v));
         } else if (v instanceof Integer i) {
             writeInt(out, i.intValue());
         } else if (v instanceof Long l) {
             writeLong(out, l.longValue());
-        } else if (v instanceof Double d) {
-            out.write(d.toString());
         } else if (v instanceof Boolean b) {
             out.write(b ? "true" : "false");
-        } else if (v instanceof Float f) {
-            out.write(f.toString());
-        } else if (v instanceof Short s) {
-            writeInt(out, s.intValue());
-        } else if (v instanceof Byte b) {
-            writeInt(out, b.intValue());
-        } else if (fields != null && colIdx >= 0 && colIdx < fields.length) {
-            out.write(DocCodec.writeLeafCell(fields[colIdx], v));
         } else {
             out.write(DocCodec.encodeInline(v));
         }
@@ -158,48 +163,21 @@ public final class JDogoStreamWriter implements AutoCloseable, Flushable {
         }
     }
 
+    /** Marks a column with no value written yet (null is a value: the decoder repeats it for '^'). */
+    private static final Object NO_VALUE = new Object();
+
+    /** Same rule as DocCodec.isRepeatShorter: never for booleans; integers from two digits; other numbers always. */
     private static boolean isRepeatShorter(Object v) {
-        if (v instanceof String s) return s.length() > 1;
-        if (v instanceof Boolean) return true;
+        if (v instanceof String s) return s.length() > 1 || DocEscaper.needsQuoteValue(s, false, false);
+        if (v instanceof Boolean) return false;
         if (v instanceof Number n) {
-            long l = n.longValue();
-            return l <= -10 || l >= 10;
+            if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
+                long l = n.longValue();
+                return l <= -10 || l >= 10;
+            }
+            return true;
         }
         return false;
-    }
-
-    private static void writeDirectString(Writer out, String s) throws IOException {
-        if (s.isEmpty()) {
-            out.write("\"\"");
-            return;
-        }
-        int len = s.length();
-        boolean needsQuote = false;
-        for (int i = 0; i < len; i++) {
-            char c = s.charAt(i);
-            if (c < 0x20 || c == ',' || c == '[' || c == ']' || c == '{' || c == '}' || c == '"' || c == '\\' || c == ';') {
-                needsQuote = true;
-                break;
-            }
-        }
-        if (!needsQuote && (s.equals("~") || s.equals("^") || s.equals("true") || s.equals("false") || s.equals("null"))) {
-            needsQuote = true;
-        }
-        if (!needsQuote) {
-            out.write(s);
-            return;
-        }
-        out.write('"');
-        for (int i = 0; i < len; i++) {
-            char c = s.charAt(i);
-            if (c == '"') out.write("\\\"");
-            else if (c == '\\') out.write("\\\\");
-            else if (c == '\n') out.write("\\n");
-            else if (c == '\r') out.write("\\r");
-            else if (c == '\t') out.write("\\t");
-            else out.write(c);
-        }
-        out.write('"');
     }
 
     private static final char[] DIGITS = "0123456789".toCharArray();

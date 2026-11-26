@@ -128,4 +128,27 @@ class JDogoStreamReaderTest {
             throw new RuntimeException(e);
         }
     }
+
+    /** Spaces at either end of a line are data (a key " ", a value " X"); found by scripts/fuzz_codecs.py tables. */
+    @org.junit.jupiter.api.Test
+    void keepsSpacesAtLineEdgesAndMatchesTheDocumentDecoder() throws Exception {
+        String[] docs = {"@ \nA\nA0000", "@a,id= \n1\n2", "@v\n X\nY \n\" \""};
+        for (String doc : docs) {
+            java.util.List<Object> rows = new java.util.ArrayList<>();
+            try (JDogoStreamReader r = new JDogoStreamReader(new java.io.StringReader(doc))) {
+                for (java.util.Map<String, Object> m : r) rows.add(new java.util.LinkedHashMap<>(m));
+            }
+            org.assertj.core.api.Assertions.assertThat(rows).as(doc).isEqualTo(DocCodec.decode(doc));
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void rejectsTrailingDataAndNonTableDocuments() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> {
+            try (JDogoStreamReader r = new JDogoStreamReader(new java.io.StringReader("@a\n1,2"))) { r.forEach(x -> { }); }
+        }).isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> {
+            try (JDogoStreamReader r = new JDogoStreamReader(new java.io.StringReader("@=a\n1"))) { r.forEach(x -> { }); }
+        }).isInstanceOf(IllegalArgumentException.class);
+    }
 }

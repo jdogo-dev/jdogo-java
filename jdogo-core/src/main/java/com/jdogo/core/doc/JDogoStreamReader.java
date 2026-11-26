@@ -44,8 +44,8 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
         if (headerParsed) return;
         try {
             String line;
+            // Lines are not trimmed: spaces at either end are part of keys and values.
             while ((line = reader.readLine()) != null) {
-                line = line.trim();
                 if (!line.isEmpty()) break;
             }
             if (line == null) {
@@ -57,8 +57,8 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
             if (!line.startsWith("@")) {
                 throw new IllegalArgumentException("Invalid streaming JDogo header: expected '@...' but got: " + line);
             }
-            if (line.startsWith("@:")) {
-                throw new IllegalArgumentException("Record-line documents ('@:') are not streamable; decode them with DocCodec.decode");
+            if (line.startsWith("@:") || line.startsWith("@=") || line.startsWith("@{}") || line.startsWith("@[]")) {
+                throw new IllegalArgumentException("Only tables ('@' headers) are streamable; decode this document with DocCodec.decode");
             }
             this.fields = DocCodec.parseHeaderSpecs(line);
             this.schema = DocCodec.schemaFor(this.fields);
@@ -77,7 +77,7 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
 
         try {
             String line = reader.readLine();
-            while (line != null && line.trim().isEmpty()) {
+            while (line != null && line.isEmpty()) {
                 line = reader.readLine();
             }
             if (line == null) {
@@ -87,7 +87,7 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
             if (rowCount++ >= maxCollection) {
                 throw new IllegalArgumentException("Maximum collection size exceeded in stream: " + maxCollection);
             }
-            this.nextRow = DocCodec.parseSingleRow(line, fields, schema, maxDepth);
+            this.nextRow = DocCodec.parseSingleRow(line, fields, schema, maxDepth, maxCollection);
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read next row from JDogo stream", e);

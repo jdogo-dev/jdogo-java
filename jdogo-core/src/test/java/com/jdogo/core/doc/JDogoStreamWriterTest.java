@@ -89,4 +89,36 @@ class JDogoStreamWriterTest {
         assertThat(output).doesNotContain("^");
         assertThat(output).contains("1,ACTIVE\n2,ACTIVE");
     }
+
+    @Test
+    void writerUsesTheCodecCellRules() throws Exception {
+        // The older writer wrote "007" unquoted (read back as 7), "null" unquoted, and keys with ',' unquoted.
+        List<Map<String, Object>> rows = new ArrayList<>();
+        Map<String, Object> r1 = new LinkedHashMap<>();
+        r1.put("a,b", "007"); r1.put("n", ""); r1.put("t", true); r1.put("x", "a\nb"); r1.put("k", 1.5);
+        Map<String, Object> r2 = new LinkedHashMap<>();
+        r2.put("a,b", "007"); r2.put("n", "null"); r2.put("t", true); r2.put("x", "1e5"); r2.put("k", -0.0);
+        rows.add(r1); rows.add(r2);
+        StringWriter sw = new StringWriter();
+        try (JDogoStreamWriter w = new JDogoStreamWriter(sw)) {
+            w.writeHeader("a,b", "n", "t", "x", "k");
+            for (Map<String, Object> r : rows) w.writeRow(r);
+        }
+        String wire = sw.toString();
+        assertThat(wire.split("\n")[2]).startsWith("^,null".replace("null", "\"null\"")).contains(",true,");
+        assertThat(DocCodec.decode(wire)).isEqualTo(rows);
+        List<Map<String, Object>> read = new ArrayList<>();
+        new JDogoStreamReader(new StringReader(wire)).forEachRemaining(read::add);
+        assertThat(read).isEqualTo(rows);
+    }
+
+    @Test
+    void writerRefusesRowsItCannotWrite() throws Exception {
+        JDogoStreamWriter w = new JDogoStreamWriter(new StringWriter());
+        w.writeHeader("a");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> w.writeRow(Map.of("a", 1, "b", 2)))
+                .isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> w.writeRow(Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

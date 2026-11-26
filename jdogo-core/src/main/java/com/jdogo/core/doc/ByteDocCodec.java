@@ -25,17 +25,8 @@ public final class ByteDocCodec {
             out.write('~');
             return;
         }
-        if (value instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?>) {
-            java.io.BufferedWriter bw = new java.io.BufferedWriter(new java.io.OutputStreamWriter(out, StandardCharsets.UTF_8), 16384);
-            JDogoStreamWriter writer = new JDogoStreamWriter(bw, false);
-            for (Object item : list) {
-                if (item instanceof Map<?, ?> row) {
-                    writer.writeRow((Map<String, ?>) row);
-                }
-            }
-            writer.flush();
-            return;
-        }
+        // The same text as DocCodec.encode(value). (A row-by-row writer here took its columns from the first row
+        // and skipped list items that were not objects, so other keys and items were lost.)
         String text = DocCodec.encode(value);
         if (text != null) {
             writeStringToStream(text, out);
@@ -108,34 +99,11 @@ public final class ByteDocCodec {
      * Deserializes a JDogo document directly from an InputStream reading UTF-8 bytes.
      */
     public static Object decode(InputStream in) throws IOException {
+        // Reads the whole stream, then decodes it exactly as DocCodec.decode(String) does. (Tables used to go through
+        // the line-based stream reader, which rejected a quoted value holding a raw line break that the text
+        // decoder accepts; it held every row in memory anyway. For row-by-row reading use streamRecords.)
         if (in == null) return null;
-        java.io.PushbackInputStream pin = new java.io.PushbackInputStream(in, 4);
-        int first = pin.read();
-        if (first == -1) return null;
-        pin.unread(first);
-
-        if (first == '@') {
-            byte[] probe = new byte[3];
-            int n = pin.read(probe);
-            pin.unread(probe, 0, n);
-            if (!(n >= 3 && probe[0] == '@' && probe[1] == '[' && probe[2] == ']') && !(n >= 2 && probe[1] == ':')) {
-                // Tabular stream: decode rows incrementally without single giant byte[] buffer
-                JDogoStreamReader reader = new JDogoStreamReader(pin);
-                List<Map<String, Object>> rows = new java.util.ArrayList<>();
-                while (reader.hasNext()) {
-                    rows.add(reader.next());
-                }
-                return rows;
-            }
-        }
-
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(1024, pin.available()));
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = pin.read(buffer)) != -1) {
-            baos.write(buffer, 0, read);
-        }
-        return decode(baos.toByteArray());
+        return decode(in.readAllBytes());
     }
 
     /**
@@ -160,7 +128,8 @@ public final class ByteDocCodec {
             visitor.onDocumentEnd();
             return;
         }
-        if (!firstLine.startsWith("@") || firstLine.startsWith("@[]") || firstLine.startsWith("@:")) {
+        if (!firstLine.startsWith("@") || firstLine.startsWith("@[]") || firstLine.startsWith("@:")
+                || firstLine.startsWith("@=") || firstLine.startsWith("@{}")) {
             StringBuilder full = new StringBuilder(firstLine);
             String line;
             while ((line = reader.readLine()) != null) {
@@ -182,7 +151,8 @@ public final class ByteDocCodec {
         while ((line = reader.readLine()) != null) {
             if (line.isEmpty()) continue;
             visitor.onRowStart(rowIdx);
-            Map<String, Object> row = DocCodec.parseSingleRow(line, fields, schema, 1000);
+            Map<String, Object> row = DocCodec.parseSingleRow(line, fields, schema,
+                    com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH, com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE);
             int colIdx = 0;
             for (String name : names) {
                 visitor.onCell(colIdx++, row.get(name));

@@ -44,8 +44,12 @@ public class CompactFormatCodec implements FormatCodec {
         }
 
         // Generic trees (Map / List / scalars) use the lossless schema-in-header document codec.
-        if (DocCodec.supports(value)) {
-            writer.write(DocCodec.encode(value));
+        // Encode optimistically: the document codec checks every value as it writes it and throws on
+        // anything it does not support, so the separate DocCodec.supports() walk (a second full pass
+        // over the tree, as costly as encoding itself) is only needed when that throws.
+        String doc = tryDocEncode(value);
+        if (doc != null) {
+            writer.write(doc);
             return;
         }
 
@@ -65,6 +69,24 @@ public class CompactFormatCodec implements FormatCodec {
         } else {
             encodeSingleObject(value, writer, config, refTracker);
         }
+    }
+
+    /** The document encoding, or null when the value holds something only the object codec can write. */
+    private static String tryDocEncode(Object value) {
+        if (!(value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof String
+                || value instanceof Number || value instanceof Boolean || value.getClass().isArray())) {
+            return null; // a POJO at the top: the object codec handles it
+        }
+        try {
+            return DocCodec.encode(value);
+        } catch (IllegalArgumentException | ClassCastException | StackOverflowError e) {
+            return DocCodec.supports(value) ? rethrow(e) : null;
+        }
+    }
+
+    private static String rethrow(Throwable e) {
+        if (e instanceof RuntimeException re) throw re;
+        throw (Error) e;
     }
 
     private void encodeCollection(Collection<?> coll, Writer writer, JDogoConfig config, ReferenceTracker refTracker) throws Exception {
