@@ -56,8 +56,9 @@ public final class DocCodec {
     }
 
     public static final class Builder {
-        private int maxDepth = 1000;
-        private int maxCollection = 1_000_000;
+        // The same defaults as DocCodec.decode(String) and the Python and TypeScript SDKs (spec/SPEC_2.0.md).
+        private int maxDepth = com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH;
+        private int maxCollection = com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE;
         private boolean rleRepeat = true;
         private boolean deltaCompression = true;
         private final Map<Class<?>, DocTypeAdapter<?>> adapters = new HashMap<>();
@@ -986,12 +987,56 @@ public final class DocCodec {
                     }
                 }
             } else if (f.kind == DELTA && sampleRows < nMaps) {
+                // Delta cells are whole numbers. A later null, decimal or non-number would be truncated
+                // or crash the writer, so the column falls back to plain values.
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
                     Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
-                    if (v != null && !(v instanceof Number)) {
+                    if (!isWholeNumber(v)) {
                         f.kind = ANY;
+                        break;
+                    }
+                }
+            } else if (f.kind == DICT && sampleRows < nMaps) {
+                // The dictionary was built from the first rows only. A string first seen later is
+                // added (while the dictionary stays small); anything else falls back to plain values.
+                // Without this, an unseen value was written as "null": silent data loss.
+                String kName = keys.get(k);
+                int limit = Math.max(16, f.dict.size() * 2);
+                for (int r = sampleRows; r < nMaps; r++) {
+                    Map<?, ?> m = maps.get(r);
+                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    if (!(v instanceof String s)) {
+                        f.kind = ANY;
+                        break;
+                    }
+                    if (!f.dictIndex.containsKey(s)) {
+                        if (f.dict.size() >= limit) {
+                            f.kind = ANY;
+                            break;
+                        }
+                        f.dictIndex.put(s, f.dict.size());
+                        f.dict.add(s);
+                    }
+                }
+                if (f.kind != DICT) {
+                    f.dict = null;
+                    f.dictIndex = null;
+                }
+            }
+            if (f.kind == PREFIX && f.delta && sampleRows < nMaps) {
+                // Prefix deltas need a canonical integer after the prefix in every row, or the
+                // writer loses leading zeros or fails. Otherwise keep the prefix, drop the delta.
+                String kName = keys.get(k);
+                for (int r = sampleRows; r < nMaps; r++) {
+                    Map<?, ?> m = maps.get(r);
+                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    String s = (String) v;
+                    int start = f.prefix != null ? f.prefix.length() : 0;
+                    int end = f.suffix != null ? s.length() - f.suffix.length() : s.length();
+                    if (start > end || !canonicalInt(s.substring(start, end))) {
+                        f.delta = false;
                         break;
                     }
                 }
@@ -1147,6 +1192,42 @@ public final class DocCodec {
             return isFlat;
         }
 
+        /**
+         * Whether this schema can write every row of {@code list} without changing a value. A schema is
+         * cached by the first row's key shape, so a later list with the same keys can hold different
+         * values: every row must have exactly these keys in this order, and every value must fit its
+         * column. Without this check a cached "ORD-" prefix column wrote "X00000" as an empty string.
+         */
+        boolean accepts(List<?> list) {
+            for (Object row : list) {
+                if (!(row instanceof Map<?, ?> m) || m.size() != nFields) return false;
+                int k = 0;
+                for (Map.Entry<?, ?> e : m.entrySet()) {
+                    Field f = fields[k++];
+                    if (!f.name.equals(e.getKey())) return false;
+                    Object v = e.getValue();
+                    switch (f.kind) {
+                        case PREFIX -> { if (!fitsPrefix(f, v)) return false; }
+                        case DELTA -> { if (!isWholeNumber(v)) return false; }
+                        case ANY -> { }
+                        default -> { return false; } // constants and dictionaries are never cached
+                    }
+                }
+            }
+            return true;
+        }
+
+        /** Whether a value can be written in a prefix column exactly: prefix and suffix match, deltas are canonical integers. */
+        private static boolean fitsPrefix(Field f, Object v) {
+            if (!(v instanceof String s)) return false;
+            if (f.prefix != null && !s.startsWith(f.prefix)) return false;
+            if (f.suffix != null && !s.endsWith(f.suffix)) return false;
+            int start = f.prefix != null ? f.prefix.length() : 0;
+            int end = f.suffix != null ? s.length() - f.suffix.length() : s.length();
+            if (start > end) return false;
+            return !f.delta || canonicalInt(s.substring(start, end));
+        }
+
         public boolean hasConst() {
             return hasKind(fields, CONST);
         }
@@ -1238,30 +1319,8 @@ public final class DocCodec {
         if (cacheKey == null) return null;
 
         CompiledSchema cached = SCHEMA_CACHE.get(cacheKey);
-        if (cached != null) {
-            int nRows = list.size();
-            int nFields = cached.fields.length;
-            boolean hasDelta = false;
-            for (Field f : cached.fields) {
-                if (f.kind == DELTA) { hasDelta = true; break; }
-            }
-            boolean valid = true;
-            for (int r = 0; r < nRows; r++) {
-                Object row = list.get(r);
-                if (!(row instanceof Map<?, ?> m) || m.size() != nFields) { valid = false; break; }
-                if (hasDelta) {
-                    for (Field f : cached.fields) {
-                        if (f.kind == DELTA) {
-                            Object val = m.get(f.name);
-                            if (val != null && !(val instanceof Number)) { valid = false; break; }
-                        }
-                    }
-                    if (!valid) break;
-                }
-            }
-            if (valid) {
-                return cached.encode(list);
-            }
+        if (cached != null && cached.accepts(list)) {
+            return cached.encode(list);
         }
 
         CompiledSchema cs = compile(list);
@@ -1634,6 +1693,13 @@ public final class DocCodec {
         return d;
     }
 
+    /** A value a delta column can hold exactly: an integer type, or a whole double within the exact range. */
+    private static boolean isWholeNumber(Object v) {
+        if (v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte) return true;
+        if (v instanceof Double d) return d == Math.rint(d) && Math.abs(d) < 9.007199254740992E15 && !(d == 0 && 1 / d < 0);
+        return false;
+    }
+
     private static boolean canonicalInt(String s) {
         int n = s.length();
         if (n == 0 || n > 17) return false;
@@ -1810,11 +1876,17 @@ public final class DocCodec {
         return started;
     }
 
+    /**
+     * Whether writing the ditto mark '^' for a repeated value is worth it. Booleans never are:
+     * BPE tokenizers merge ",true" and ",false" into one token, while ",^," splits into two or
+     * three, so a ditto mark on a boolean costs more tokens than the value it replaces
+     * (measured on the 200 playground cases: -12,790 tokens, no case worse). Same rule in all SDKs.
+     */
     private static boolean isRepeatShorter(Object v) {
         if (v instanceof String s) {
             return s.length() > 1 || needsQuoteValue(s, false, false);
         }
-        if (v instanceof Boolean) return true;
+        if (v instanceof Boolean) return false;
         if (v instanceof Number n) {
             if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
                 long l = n.longValue();
@@ -1878,8 +1950,10 @@ public final class DocCodec {
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
         if (v instanceof Short s) { sb.append(s.shortValue()); return; }
         if (v instanceof Byte b) { sb.append(b.byteValue()); return; }
-        if (v instanceof Number n) {
-            DocEscaper.appendNumToken(sb, n);
+        if (v instanceof BigInteger || v instanceof BigDecimal || v instanceof Float) {
+            // Exactly the number types supports() accepts; any other Number subclass throws below,
+            // so CompactFormatCodec can encode optimistically and fall back without a pre-check.
+            DocEscaper.appendNumToken(sb, (Number) v);
             return;
         }
         if (v instanceof double[] arr) {
@@ -2018,8 +2092,9 @@ public final class DocCodec {
         }
     }
 
+    /** Decode with the default limits every SDK and the spec use: depth 64, 100,000 items per collection. */
     public static Object decode(String text) {
-        return decode(text, 1000, 1_000_000);
+        return decode(text, com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH, com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE);
     }
 
     public static Object decode(String text, int maxDepth, int maxCollection) {
@@ -2141,7 +2216,7 @@ public final class DocCodec {
             visitor.onDocumentEnd();
             return;
         }
-        Cursor c = new Cursor(s, 1000, 1_000_000);
+        Cursor c = new Cursor(s, com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH, com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE);
         if (s.charAt(0) != '@') {
             Object v = parseValue(c, false);
             visitor.onScalarOrTree(v == ABSENT ? null : v);
@@ -2183,13 +2258,15 @@ public final class DocCodec {
     }
 
     public static List<Field> parseHeaderSpecs(String headerLine) {
-        String s = headerLine.trim();
+        // Only a line ending is removed: a key or constant may end in a space.
+        String s = headerLine.endsWith("\r") ? headerLine.substring(0, headerLine.length() - 1) : headerLine;
         if (!s.startsWith("@")) throw new IllegalArgumentException("Header must start with '@': " + headerLine);
         Cursor c = new Cursor(s, 64, 1_000_000);
         c.p = 1;
         if (s.startsWith("=", 1)) c.p = 2;
         else if (s.startsWith("{}", 1)) c.p = 3;
         List<Field> fields = parseSpecs(c);
+        if (!c.eof()) throw c.err("unexpected text after the header");
         resetState(fields);
         return fields;
     }
@@ -2205,9 +2282,17 @@ public final class DocCodec {
     }
 
     public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth) {
-        Cursor c = new Cursor(line, maxDepth, 1_000_000);
+        return parseSingleRow(line, fields, schema, maxDepth, com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE);
+    }
+
+    /** One table row; lists inside it are held to maxCollection items, as DocCodec.decode holds them. */
+    public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth, int maxCollection) {
+        String s = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+        Cursor c = new Cursor(s, maxDepth, maxCollection);
         c.started = false;
-        return parseFieldsToMap(c, fields.toArray(new Field[fields.size()]), schema, false);
+        Map<String, Object> row = parseFieldsToMap(c, fields.toArray(new Field[fields.size()]), schema, false);
+        if (!c.eof()) throw c.err("unexpected trailing data in row");
+        return row;
     }
 
     private static Map<String, Object> parseFieldsToMap(Cursor c, Field[] fields, SchemaRowMap.RowSchema schema, boolean inWrap) {
@@ -2335,6 +2420,9 @@ public final class DocCodec {
         } else {
             int st = c.p;
             while (!c.eof() && "{[?=@+^$,}\n".indexOf(c.peek()) < 0) c.p++;
+            // An empty name is written quoted (""); a bare one is a broken header ("@", "@{}", "@a{}", "@,b"),
+            // rejected as the Python and TypeScript decoders reject it.
+            if (c.p == st) throw c.err("expected a field name");
             name = DocCursor.internSub(c.s, st, c.p);
         }
         Field f = new Field(name);
@@ -2529,19 +2617,21 @@ public final class DocCodec {
                 while (p < len) {
                     char ch = s.charAt(p);
                     if (ch >= '0' && ch <= '9') {
-                        idx = idx * 10 + (ch - '0');
+                        // Stop growing once past the dictionary: a long index ("111111111111") overflowed int and
+                        // went negative, which threw IndexOutOfBoundsException instead of a parse error.
+                        if (idx <= f.dict.size()) idx = idx * 10 + (ch - '0');
                         p++;
                     } else break;
                 }
                 if (p == st) throw c.err("expected dictionary index");
                 c.p = p;
-                if (idx >= f.dict.size()) throw c.err("dictionary index out of range");
+                if (idx < 0 || idx >= f.dict.size()) throw c.err("dictionary index out of range");
                 return f.dict.get(idx);
             }
             case DELTA -> {
                 if (atStop(c, inWrap)) return ABSENT;
                 long d = readLong(c);
-                f.prev += d;
+                f.prev = addDelta(c, f.prev, d);
                 return numFromLong(f.prev);
             }
             case PREFIX -> {
@@ -2554,7 +2644,7 @@ public final class DocCodec {
                 String sfx = f.suffix != null ? f.suffix : "";
                 if (f.delta) {
                     long d = readLong(c);
-                    f.prev += d;
+                    f.prev = addDelta(c, f.prev, d);
                     return pfx + f.prev + sfx;
                 }
                 return pfx + readRaw(c, inWrap) + sfx;
@@ -2586,6 +2676,8 @@ public final class DocCodec {
         while (p < len) {
             char ch = s.charAt(p);
             if (ch >= '0' && ch <= '9') {
+                // A difference past 64 bits is an error, not a silently wrapped value (no writer produces one).
+                if (val > (Long.MAX_VALUE - (ch - '0')) / 10) throw c.err("integer out of range");
                 val = val * 10 + (ch - '0');
                 p++;
             } else break;
@@ -2593,6 +2685,15 @@ public final class DocCodec {
         if (p == st) throw c.err("expected integer");
         c.p = p;
         return neg ? -val : val;
+    }
+
+    /** prev + d, or a parse error when the running value leaves the 64-bit range (it used to wrap around). */
+    private static long addDelta(Cursor c, long prev, long d) {
+        try {
+            return Math.addExact(prev, d);
+        } catch (ArithmeticException e) {
+            throw c.err("integer out of range");
+        }
     }
 
     private static Object numFromLong(long l) {
@@ -2626,7 +2727,9 @@ public final class DocCodec {
                     Object v = parseValue(c, inWrap);
                     if (v == ABSENT) throw c.err("empty array element");
                     list.add(v);
-                    if (!c.eof() && c.peek() == ',') { c.p++; continue; }
+                    // ',' is what this codec writes; ';' is accepted too, because the Python and
+                    // TypeScript SDKs wrote inline list items with ';' before they were aligned.
+                    if (!c.eof() && (c.peek() == ',' || c.peek() == ';')) { c.p++; continue; }
                     c.expect(']');
                     break;
                 }
@@ -2654,7 +2757,13 @@ public final class DocCodec {
                     Object v = parseValue(c, inWrap);
                     if (v == ABSENT) throw c.err("empty object value");
                     map.put(key, v);
-                    if (!c.eof() && c.peek() == ',') { c.p++; continue; }
+                    if (!c.eof() && c.peek() == ',') {
+                        c.p++;
+                        // "{a:1,}" and "{a:x,}b:1}": a trailing comma, rejected as in Python and TypeScript
+                        // (an unquoted key never starts with '}': writers quote such keys).
+                        if (!c.eof() && c.peek() == '}') throw c.err("trailing comma in object");
+                        continue;
+                    }
                     c.expect('}');
                     break;
                 }
@@ -2775,11 +2884,14 @@ public final class DocCodec {
                 case '/' -> sb.append('/');
                 case 'u' -> {
                     if (c.p + 4 > c.s.length()) throw c.err("bad unicode escape");
-                    try {
-                        sb.append((char) Integer.parseInt(c.s.substring(c.p, c.p + 4), 16));
-                    } catch (NumberFormatException ex) {
-                        throw c.err("bad unicode escape");
+                    // Exactly four hex digits, as JSON: Integer.parseInt also takes a sign ("\\u+001f").
+                    int code = 0;
+                    for (int k = 0; k < 4; k++) {
+                        int d = Character.digit(c.s.charAt(c.p + k), 16);
+                        if (d < 0 || c.s.charAt(c.p + k) > 'f') throw c.err("bad unicode escape");
+                        code = code * 16 + d;
                     }
+                    sb.append((char) code);
                     c.p += 4;
                 }
                 default -> throw c.err("bad escape \\" + e);

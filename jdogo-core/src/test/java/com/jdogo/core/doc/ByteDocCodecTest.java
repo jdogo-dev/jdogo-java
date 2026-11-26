@@ -60,4 +60,29 @@ public class ByteDocCodecTest {
         assertThat(records.get(1).get("name")).isEqualTo("Bob");
         assertThat(records.get(2).get("name")).isEqualTo("Charlie");
     }
+
+    @Test
+    public void byteStreamsKeepEveryKeyAndEveryDocumentKind() throws IOException {
+        // Rows with different keys, and a list mixing objects with other values: the older byte encoder took its
+        // columns from the first row and skipped non-object items.
+        Map<String, Object> second = new java.util.LinkedHashMap<>();
+        second.put("id", 2);
+        second.put("extra", "x");
+        List<Object> mixed = new java.util.ArrayList<>(List.of(Map.of("id", 1), second, 5));
+        Map<String, Object> single = new java.util.LinkedHashMap<>();
+        single.put("a", 1);
+        single.put("b", List.of(1, 2));
+        for (int i = 0; i < 30; i++) single.put("f" + i, Map.of("x", "long value number " + i, "y", i)); // large enough for '@='
+        Map<String, Object> keyed = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 5; i++) keyed.put("k" + i, Map.of("v", i, "w", "same"));
+        for (Object value : List.of(mixed, List.of(Map.of("id", 1), second), single, keyed)) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            DocCodec.encode(value, bo);
+            assertThat(bo.toString(StandardCharsets.UTF_8)).isEqualTo(DocCodec.encode(value));
+            if (value == single) assertThat(DocCodec.encode(value)).startsWith("@=");
+            if (value == keyed) assertThat(DocCodec.encode(value)).startsWith("@{}");
+            // '@=' and '@{}' documents used to be handed to the table-only stream reader, which rejects them.
+            assertThat(DocCodec.decode(new ByteArrayInputStream(bo.toByteArray()))).isEqualTo(value);
+        }
+    }
 }

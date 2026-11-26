@@ -7,6 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DocCodecTest {
 
@@ -675,5 +676,121 @@ class DocCodecTest {
         assertThat(enc).contains("SKU-1001");
         assertThat(same(rows, DocCodec.decode(enc))).isTrue();
         assertThat(enc.length()).isLessThan(DocCodec.encodeStandard(rows).length());
+    }
+
+    /**
+     * Column kinds are inferred from the first 64 rows. Later rows must not lose data: a dictionary value
+     * first seen after row 64 used to be written as "null", and a later decimal in a delta column was truncated.
+     */
+    @Test
+    void rowsAfterTheInferenceSampleKeepTheirValues() {
+        String[] names = {"Smith", "Johnson", "Williams"};
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("id", i);
+            r.put("last", i < 70 ? names[i % 3] : "Davis");          // new dictionary value after row 64
+            r.put("n", i < 80 ? (Object) i : (Object) (i + 0.5));     // decimal in a delta column after row 64
+            r.put("code", i < 90 ? "ORD-" + (1000 + i) : "ORD-00" + i); // leading zeros after the sample
+            rows.add(r);
+        }
+        String enc = DocCodec.encode(rows);
+        assertThat(same(rows, DocCodec.decode(enc))).as(enc.substring(0, Math.min(200, enc.length()))).isTrue();
+        assertThat(enc).doesNotContain(",null,");
+    }
+
+    /**
+     * The compiled-schema cache is keyed by the first row's key shape. A later table with the same keys but
+     * values that do not fit the cached columns must not reuse it: "X00000" was written as "" under "ORD-".
+     */
+    @Test
+    void cachedSchemaIsNotReusedForValuesThatDoNotFit() {
+        List<Map<String, Object>> first = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("created_at", String.format("ORD-%05d", i));
+            first.add(r);
+        }
+        assertThat(same(first, DocCodec.decode(DocCodec.encode(first)))).isTrue();
+        List<Map<String, Object>> second = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("created_at", i % 3 == 0 ? String.format("X%03d", i) : String.format("X%05d", i));
+            second.add(r);
+        }
+        String enc = DocCodec.encode(second);
+        assertThat(same(second, DocCodec.decode(enc))).as(enc).isTrue();
+        List<Map<String, Object>> renamed = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("updated_at", String.format("ORD-%05d", i)); // same size and types, different key
+            renamed.add(r);
+        }
+        assertThat(same(renamed, DocCodec.decode(DocCodec.encode(renamed)))).isTrue();
+    }
+
+    /** Minified JSON is valid JDogo: every JSON document decodes to the same value. */
+    @Test
+    void jsonDecodesUnchanged() {
+        Map<String, Object> inner = new LinkedHashMap<>();
+        inner.put("d", "x, y");
+        Map<String, Object> obj = new LinkedHashMap<>();
+        obj.put("a", 1);
+        obj.put("b", Arrays.asList(true, false, null));
+        obj.put("c", inner);
+        assertThat(same(obj, DocCodec.decode("{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"x, y\"}}"))).isTrue();
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Object[] r : new Object[][] {{1, "Ana"}, {2, "Bo"}}) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r[0]); m.put("name", r[1]);
+            rows.add(m);
+        }
+        assertThat(same(rows, DocCodec.decode("[{\"id\":1,\"name\":\"Ana\"},{\"id\":2,\"name\":\"Bo\"}]"))).isTrue();
+        assertThat(same(List.of(), DocCodec.decode("[]"))).isTrue();
+        assertThat(same(Map.of(), DocCodec.decode("{}"))).isTrue();
+        assertThat(DocCodec.decode("\"plain string\"")).isEqualTo("plain string");
+    }
+
+    /** Repeat rule, same in all SDKs: booleans never use '^' (",true" is one token, ",^," two or three). */
+    @Test
+    void repeatedBooleansAreWrittenOutButLongerValuesUseTheDittoMark() {
+        List<Map<String, Object>> ordered = new ArrayList<>();
+        for (Object[] row : new Object[][] {{1, true, false}, {2, true, false}, {3, false, true}}) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("id", row[0]); r.put("a", row[1]); r.put("b", row[2]);
+            ordered.add(r);
+        }
+        String enc = DocCodec.encode(ordered);
+        assertThat(enc).doesNotContain("^");
+        assertThat(same(ordered, DocCodec.decode(enc))).isTrue();
+
+        List<Map<String, Object>> mixed = new ArrayList<>();
+        for (Object[] row : new Object[][] {{"Paris", 3.5, 42}, {"Paris", 3.5, 42}, {"Oslo", 2.25, 9}}) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("city", row[0]); r.put("p", row[1]); r.put("m", row[2]);
+            mixed.add(r);
+        }
+        String mixedEnc = DocCodec.encode(mixed);
+        assertThat(mixedEnc.split("\n")[2]).isEqualTo("^,^,^");
+        assertThat(same(mixed, DocCodec.decode(mixedEnc))).isTrue();
+    }
+
+    @Test
+    void rejectsTheInputsThePythonAndTypeScriptDecodersReject() {
+        // Found by scripts/fuzz_malformed.py: empty header names, and a trailing comma in an inline object.
+        for (String text : List.of("@", "@{}", "@a{}", "@,b\n1,2", "{a:1,}", "{k:x{,}y:z}", "@=val",
+                "\"\\u+001f\"", "\"\\u-001\"", "@a+\n1\n+5", "@a[]?{b}\n[(1);]",
+                "@a+\n99999999999999999999", "@a+\n9223372036854775807\n1", "@a@x\n111111111111")) {
+            assertThatThrownBy(() -> DocCodec.decode(text)).as(text).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void streamReaderHoldsListsInRowsToTheCollectionLimit() {
+        String big = "@a\n[" + String.join(",", java.util.Collections.nCopies(100_001, "1")) + "]";
+        assertThatThrownBy(() -> DocCodec.decode(big)).hasMessageContaining("Maximum collection size");
+        assertThatThrownBy(() -> new JDogoStreamReader(new java.io.StringReader(big)).forEachRemaining(r -> {}))
+                .hasMessageContaining("Maximum collection size");
     }
 }

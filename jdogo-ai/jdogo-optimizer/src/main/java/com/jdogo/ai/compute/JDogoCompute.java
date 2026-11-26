@@ -68,13 +68,28 @@ public final class JDogoCompute {
 
     public sealed interface Cond permits Or, And, Not, Compare, In, IsNull, IsNotNull {}
 
-    public sealed interface AggExpr permits Agg, GroupBy {}
+    public sealed interface AggExpr permits Agg, GroupBy, Ratio {}
 
     public record Query(AggExpr agg, Cond cond) {}
 
     public record Agg(String name, List<String> path) implements AggExpr {}
 
-    public record GroupBy(List<String> groupPath, Agg agg, String order) implements AggExpr {}
+    /**
+     * Group rows by a key and score each group with count / sum / avg. limit null or 1: the single best group
+     * (a tie is an error); limit N > 1: the N best groups, best first (a tie at the cut is an error); rankAll:
+     * every group, best first; having: the groups whose score passes (op, number), in first-appearance order.
+     */
+    public record GroupBy(List<String> groupPath, Agg agg, String order, Integer limit, boolean rankAll,
+                          Object[] having) implements AggExpr {
+        public GroupBy(List<String> groupPath, Agg agg, String order) {
+            this(groupPath, agg, order, null, false, null);
+        }
+    }
+
+    /** ratio(A, B) = A / B; percent(A) = 100 * A / count; percent(A, B) = 100 * A / B. */
+    public record Ratio(Query num, Query den, boolean percent) implements AggExpr {
+        public String name() { return percent ? "percent" : "ratio"; }
+    }
 
     public record Or(Cond left, Cond right) implements Cond {}
 
@@ -223,6 +238,55 @@ public final class JDogoCompute {
             return current().type;
         }
 
+        private String peekType(int offset) {
+            return tokens.get(Math.min(pos + offset, tokens.size() - 1)).type;
+        }
+
+        private static boolean isWord(Token tok, String word) {
+            return "IDENT".equals(tok.type) && String.valueOf(tok.value).toLowerCase(Locale.ROOT).equals(word);
+        }
+
+        /** ratio(A, B) / percent(A[, B]): A and B are aggregates with their own optional 'where'. */
+        private Query parseRatio() {
+            boolean percent = String.valueOf(consume().value).toLowerCase(Locale.ROOT).equals("percent");
+            consume("LPAREN");
+            Query num = parseSimpleQuery();
+            Query den = null;
+            if ("COMMA".equals(peekType())) {
+                consume("COMMA");
+                den = parseSimpleQuery();
+            } else if (!percent) {
+                throw new ParseException("ratio needs two aggregates: ratio(A, B)");
+            }
+            consume("RPAREN");
+            if (!"EOF".equals(peekType())) {
+                throw new ParseException("Unexpected token after " + (percent ? "percent" : "ratio") + "(...) at pos " + current().pos);
+            }
+            return new Query(new Ratio(num, den, percent), null);
+        }
+
+        private Query parseSimpleQuery() {
+            Agg agg = parseAgg();
+            Cond cond = null;
+            if ("WHERE".equals(peekType())) {
+                consume("WHERE");
+                cond = parseCond();
+            }
+            return new Query(agg, cond);
+        }
+
+        private Object[] parseHaving() {
+            if (!isWord(current(), "having")) return null;
+            consume();
+            Token op = current();
+            if (!"OP".equals(op.type)) throw new ParseException("having needs a comparison such as '> 10' at pos " + op.pos);
+            consume();
+            Token num = current();
+            if (!"NUMBER".equals(num.type)) throw new ParseException("having compares the group score with a number, at pos " + num.pos);
+            consume();
+            return new Object[] {op.value, num.value};
+        }
+
         private Token consume() {
             return consume(null);
         }
@@ -288,17 +352,29 @@ public final class JDogoCompute {
 
         public Query parseQuery() {
             Token tok = current();
+            // 'ratio', 'percent' and 'rank' are not reserved: they only start a query in these positions.
+            if ((isWord(tok, "ratio") || isWord(tok, "percent")) && "LPAREN".equals(peekType(1))) {
+                return parseRatio();
+            }
+            boolean rankAll = false;
+            if (isWord(tok, "rank") && "GROUP".equals(peekType(1))) {
+                consume();
+                rankAll = true;
+                tok = current();
+            }
             String order = "top";
             boolean hasOrder = false;
-            if (Set.of("TOP", "BOTTOM").contains(tok.type)) {
+            Integer limit = null;
+            if (Set.of("TOP", "BOTTOM").contains(tok.type) && !rankAll) {
                 Token orderTok = consume();
                 order = ((String) orderTok.value).toLowerCase(Locale.ROOT);
                 hasOrder = true;
                 if ("NUMBER".equals(peekType())) {
                     Token numTok = consume();
-                    if (!Long.valueOf(1).equals(numTok.value) && !Double.valueOf(1.0).equals(numTok.value)) {
-                        throw new ParseException("group by only supports top/bottom 1; got " + numTok.value);
+                    if (!(numTok.value instanceof Long n) || n < 1) {
+                        throw new ParseException(order + " needs a whole number of groups, got " + numTok.value);
                     }
+                    limit = (int) Math.min(n, Integer.MAX_VALUE);
                 }
             }
 
@@ -315,11 +391,13 @@ public final class JDogoCompute {
                 if (!Set.of("count", "sum", "avg").contains(subAgg.name())) {
                     throw new ParseException("group by only supports count, sum, avg; got " + subAgg.name());
                 }
+                Object[] having = parseHaving();
                 if ("WHERE".equals(peekType())) {
                     consume("WHERE");
                     cond = parseCond();
                 }
-                agg = new GroupBy(groupPath, subAgg, order);
+                if (having == null) having = parseHaving();
+                agg = new GroupBy(groupPath, subAgg, order, limit, rankAll, having);
             } else {
                 agg = parseAgg();
                 if ("WHERE".equals(peekType())) {
@@ -343,14 +421,16 @@ public final class JDogoCompute {
                     if (!Set.of("count", "sum", "avg").contains(subAgg.name())) {
                         throw new ParseException("group by only supports count, sum, avg; got " + subAgg.name());
                     }
+                    Object[] having = parseHaving();
                     if ("WHERE".equals(peekType())) {
                         consume("WHERE");
                         Cond c2 = parseCond();
                         cond = (cond != null) ? new And(cond, c2) : c2;
                     }
-                    agg = new GroupBy(groupPath, subAgg, order);
-                } else if (hasOrder) {
-                    throw new ParseException(order + " only supported with group by");
+                    if (having == null) having = parseHaving();
+                    agg = new GroupBy(groupPath, subAgg, order, limit, rankAll, having);
+                } else if (hasOrder || rankAll) {
+                    throw new ParseException((rankAll ? "rank" : order) + " only supported with group by");
                 }
             }
 
@@ -409,6 +489,14 @@ public final class JDogoCompute {
                     }
                 }
                 return new Agg("count", null);
+            }
+            if (isWord(tok, "median") && "LPAREN".equals(peekType(1))) {
+                // 'median' is not a reserved word: it is an aggregate only when followed by '('.
+                consume();
+                consume("LPAREN");
+                List<String> path = parsePath();
+                consume("RPAREN");
+                return new Agg("median", path);
             }
             if (Set.of("SUM", "AVG", "MIN", "MAX").contains(tok.type)) {
                 String name = ((String) consume(tok.type).value).toLowerCase(Locale.ROOT);
@@ -513,7 +601,10 @@ public final class JDogoCompute {
         }
         try {
             Query q = parseExpression(expr);
-            return q.agg() instanceof GroupBy;
+            // Group-by and the other forms not yet validated live (ranked or filtered groups, ratio, percent,
+            // median): ask() rejects these unless allowGroupBy is set.
+            return q.agg() instanceof GroupBy || q.agg() instanceof Ratio
+                    || (q.agg() instanceof Agg a && "median".equals(a.name()));
         } catch (Exception e) {
             return false;
         }
@@ -829,6 +920,28 @@ public final class JDogoCompute {
             return ComputeResult.failure("Parse error: " + t.getMessage());
         }
 
+        return evaluate(query, rows);
+    }
+
+    private static ComputeResult evaluateRatio(Ratio r, List<?> rows) {
+        ComputeResult num = evaluate(r.num(), rows);
+        if (!num.ok()) return num;
+        Object denValue = (double) rows.size();
+        if (r.den() != null) {
+            ComputeResult den = evaluate(r.den(), rows);
+            if (!den.ok()) return den;
+            denValue = den.value();
+        }
+        if (!(num.value() instanceof Number n) || !(denValue instanceof Number d)) {
+            return ComputeResult.failure(r.name() + " needs numeric parts");
+        }
+        if (d.doubleValue() == 0) return ComputeResult.failure(r.name() + ": the denominator is 0");
+        double value = n.doubleValue() / d.doubleValue();
+        return ComputeResult.success(r.percent() ? value * 100 : value);
+    }
+
+    private static ComputeResult evaluate(Query query, List<?> rows) {
+        if (query.agg instanceof Ratio r) return evaluateRatio(r, rows);
         try {
             String aggName;
             if (query.agg instanceof Agg a) {
@@ -841,7 +954,11 @@ public final class JDogoCompute {
 
             if (rows.isEmpty()) {
                 if (Set.of("count", "count_distinct", "sum").contains(aggName)) return ComputeResult.success(0.0);
-                if (Set.of("avg", "min", "max", "group_by").contains(aggName)) return ComputeResult.success(null);
+                if (Set.of("avg", "min", "max", "median").contains(aggName)) return ComputeResult.success(null);
+                if (query.agg instanceof GroupBy g) {
+                    boolean many = g.rankAll() || g.having() != null || (g.limit() != null && g.limit() > 1);
+                    return ComputeResult.success(many ? new ArrayList<>() : null);
+                }
             }
 
             List<List<String>> pathsToValidate = new ArrayList<>();
@@ -949,6 +1066,41 @@ public final class JDogoCompute {
                     }
                 }
 
+                if (g.having() != null) {
+                    List<Object> keys = new ArrayList<>();
+                    for (GroupScore gs : groupScores) {
+                        if (compareValues(gs.score(), (String) g.having()[0], g.having()[1])) keys.add(gs.key());
+                    }
+                    return ComputeResult.success(keys);
+                }
+                if (g.rankAll()) {
+                    List<GroupScore> ordered = new ArrayList<>(groupScores);
+                    ordered.sort(Comparator.comparingDouble((GroupScore x) -> -x.score()).thenComparingInt(GroupScore::idx));
+                    List<Object> keys = new ArrayList<>();
+                    for (GroupScore gs : ordered) keys.add(gs.key());
+                    return ComputeResult.success(keys);
+                }
+                if (g.limit() != null && g.limit() > 1) {
+                    double sign = "top".equalsIgnoreCase(g.order()) ? -1 : 1;
+                    List<GroupScore> ordered = new ArrayList<>(groupScores);
+                    ordered.sort(Comparator.comparingDouble((GroupScore x) -> sign * x.score()).thenComparingInt(GroupScore::idx));
+                    int n = g.limit();
+                    if (ordered.size() > n && Math.abs(ordered.get(n - 1).score() - ordered.get(n).score()) < 1e-9) {
+                        double cut = ordered.get(n - 1).score();
+                        StringBuilder sb = new StringBuilder();
+                        for (GroupScore gs : ordered) {
+                            if (Math.abs(gs.score() - cut) < 1e-9) {
+                                if (sb.length() > 0) sb.append(", ");
+                                sb.append(gs.key());
+                            }
+                        }
+                        return ComputeResult.failure("Tie at position " + n + " between groups: " + sb);
+                    }
+                    List<Object> keys = new ArrayList<>();
+                    for (int i = 0; i < Math.min(n, ordered.size()); i++) keys.add(ordered.get(i).key());
+                    return ComputeResult.success(keys);
+                }
+
                 if (groupScores.isEmpty()) {
                     return ComputeResult.success(null);
                 }
@@ -1020,6 +1172,13 @@ public final class JDogoCompute {
                 double max = values.get(0);
                 for (double d : values) if (d > max) max = d;
                 return ComputeResult.success(max);
+            }
+            if ("median".equals(aggName)) {
+                if (values.isEmpty()) return ComputeResult.success(null);
+                List<Double> ordered = new ArrayList<>(values);
+                Collections.sort(ordered);
+                int mid = ordered.size() / 2;
+                return ComputeResult.success(ordered.size() % 2 == 1 ? ordered.get(mid) : (ordered.get(mid - 1) + ordered.get(mid)) / 2);
             }
 
             return ComputeResult.failure("Unknown aggregate: " + aggName);
