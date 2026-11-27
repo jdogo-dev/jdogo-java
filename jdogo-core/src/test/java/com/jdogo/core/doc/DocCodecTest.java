@@ -261,6 +261,71 @@ class DocCodecTest {
     }
 
     @Test
+    void testEncoderDepthLimitDefault64() {
+        // Depth 64: 64 levels of nested single-element maps
+        Map<String, Object> root64 = new HashMap<>();
+        Map<String, Object> cur = root64;
+        for (int i = 1; i < 64; i++) {
+            Map<String, Object> next = new HashMap<>();
+            cur.put("k", next);
+            cur = next;
+        }
+        cur.put("k", "leaf");
+
+        // Exactly depth 64 should succeed
+        String encoded64 = DocCodec.encode(root64);
+        assertThat(encoded64).isNotNull();
+
+        // Depth 65: 65 levels of nested maps
+        Map<String, Object> root65 = new HashMap<>();
+        cur = root65;
+        for (int i = 1; i < 65; i++) {
+            Map<String, Object> next = new HashMap<>();
+            cur.put("k", next);
+            cur = next;
+        }
+        cur.put("k", "leaf");
+
+        // Depth 65 must fail fast on encode
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> {
+            DocCodec.encode(root65);
+        });
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> {
+            DocCodec.encodeStandard(root65);
+        });
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> {
+            DocCodec.encodeLegibleKeys(root65);
+        });
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> {
+            DocCodec.encodeInline(root65);
+        });
+    }
+
+    @Test
+    void testEncoderDepthLimitCustom() {
+        Map<String, Object> root = new HashMap<>();
+        Map<String, Object> cur = root;
+        for (int i = 1; i < 10; i++) {
+            Map<String, Object> next = new HashMap<>();
+            cur.put("k", next);
+            cur = next;
+        }
+        cur.put("k", "leaf");
+
+        DocCodec.Engine engineStrict = DocCodec.builder().maxDepth(5).build();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> {
+            engineStrict.encode(root);
+        });
+
+        DocCodec.Engine enginePermissive = DocCodec.builder().maxDepth(20).build();
+        String wire = enginePermissive.encode(root);
+        assertThat(wire).isNotNull();
+    }
+
+    @Test
     void testDocTypeAdapterRegistration() {
         DocTypeAdapter<java.util.UUID> uuidAdapter = new DocTypeAdapter<>() {
             @Override

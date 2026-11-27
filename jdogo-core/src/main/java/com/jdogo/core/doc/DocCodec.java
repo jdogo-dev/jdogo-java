@@ -88,7 +88,8 @@ public final class DocCodec {
         public Config config() { return config; }
 
         public String encode(Object v) {
-            return DocCodec.encode(v, config.rleRepeat());
+            checkDepth(v, config.maxDepth());   // the engine's own limit, which may be above the default
+            return encodeUnchecked(v, config.rleRepeat());
         }
 
         public Object decode(String text) {
@@ -96,6 +97,7 @@ public final class DocCodec {
         }
 
         public <T> String encodeRecords(List<T> records) {
+            checkDepth(records, config.maxDepth());
             return DocCodec.encodeRecords(records);
         }
 
@@ -206,21 +208,81 @@ public final class DocCodec {
         boolean opt() { return opt; }
     }
 
+    // ------------------------------------------------------------------ depth check
+
+    /**
+     * Refuse values nested deeper than every JDogo decoder reads (default 64),
+     * so encode never writes text that decode (or Python, or TypeScript) would reject.
+     */
+    public static void checkDepth(Object obj) {
+        checkDepth(obj, com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH);
+    }
+
+    public static void checkDepth(Object obj, int maxDepth) {
+        if (obj == null) return;
+        checkDepthRecursive(obj, 1, maxDepth);
+    }
+
+    /**
+     * Whether a value can hold other values. Scalars are tested first as classes (String and Boolean are
+     * final, Number is a class): a failing instanceof against an interface such as Map or Collection makes
+     * HotSpot scan the class's interface list, and doing that for every cell of a large table cost as much
+     * as encoding it.
+     */
+    private static boolean isContainer(Object v) {
+        if (v == null || v instanceof String || v instanceof Number || v instanceof Boolean) return false;
+        return v instanceof Map<?, ?> || v instanceof Collection<?> || v instanceof Object[];
+    }
+
+    private static void checkDepthRecursive(Object v, int d, int maxDepth) {
+        if (d > maxDepth) {
+            throw new IllegalArgumentException("Maximum recursion depth exceeded: " + d + " > " + maxDepth);
+        }
+        // Only containers are followed; primitive arrays hold no containers.
+        if (v instanceof Map<?, ?> map) {
+            for (Object child : map.values()) {
+                if (isContainer(child)) checkDepthRecursive(child, d + 1, maxDepth);
+            }
+        } else if (v instanceof List<?> list && v instanceof java.util.RandomAccess) {
+            for (int i = 0, n = list.size(); i < n; i++) {
+                Object child = list.get(i);
+                if (isContainer(child)) checkDepthRecursive(child, d + 1, maxDepth);
+            }
+        } else if (v instanceof Collection<?> coll) {
+            for (Object child : coll) {
+                if (isContainer(child)) checkDepthRecursive(child, d + 1, maxDepth);
+            }
+        } else if (v instanceof Object[] arr) {
+            for (Object child : arr) {
+                if (isContainer(child)) checkDepthRecursive(child, d + 1, maxDepth);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ encode
 
+    // Each public entry point checks the depth once, then calls an unchecked path: the check walks the whole
+    // value, so repeating it on every internal hop costs a measurable share of encode time on large tables.
+
     public static String encode(Object v) {
-        return encode(v, true);
+        checkDepth(v);
+        return encodeUnchecked(v, true);
     }
 
     public static String encode(Object v, boolean rleRepeat) {
+        checkDepth(v);
+        return encodeUnchecked(v, rleRepeat);
+    }
+
+    private static String encodeUnchecked(Object v, boolean rleRepeat) {
         if (!rleRepeat) {
-            return encodeOptimized(v, false);
+            return encodeOptimizedUnchecked(v, false);
         }
         if (v instanceof List<?> list && list.size() >= 8 && !list.isEmpty() && list.get(0) instanceof Map<?, ?> firstMap) {
             String fast = tryEncodeWithMemoizedSchema(list, firstMap);
             if (fast != null) return fast;
         }
-        return encodeOptimized(v, true);
+        return encodeOptimizedUnchecked(v, true);
     }
 
     /**
@@ -228,6 +290,7 @@ public final class DocCodec {
      * WITHOUT value-level transforms (no dictionary, no deltas, no prefix hoisting, no ditto marks).
      */
     public static String encodeStandard(Object v) {
+        checkDepth(v);
         String res = encodeWith(v, new Opts(false, false, false, false, false, false));
         if (res != null) return res;
         return encodeInlineTop(v);
@@ -239,6 +302,7 @@ public final class DocCodec {
      * but strictly WITHOUT dictionary indirection, deltas, or ditto marks.
      */
     public static String encodeLegible(Object v) {
+        checkDepth(v);
         String res = encodeWith(v, new Opts(false, true, false, false, false, true));
         if (res != null) return res;
         return encodeInlineTop(v);
@@ -274,6 +338,7 @@ public final class DocCodec {
     }
 
     private static String encodeLegibleKeys(Object v, String question, boolean denseSparse) {
+        checkDepth(v);
         // Try nested headers (col{a,b}, col[]{a,b}) first: for rows that contain objects or lists of
         // objects they remove the repeated inner key names. Keep them only when they are shorter.
         Opts nested = new Opts(true, true, false, false, false, true, true);
@@ -418,6 +483,7 @@ public final class DocCodec {
     }
 
     public static String encodeInline(Object v) {
+        checkDepth(v);
         StringBuilder sb = new StringBuilder();
         writeInline(sb, v, false, false);
         return sb.toString();
@@ -428,6 +494,11 @@ public final class DocCodec {
     }
 
     public static String encodeOptimized(Object v, boolean rleRepeat) {
+        checkDepth(v);
+        return encodeOptimizedUnchecked(v, rleRepeat);
+    }
+
+    private static String encodeOptimizedUnchecked(Object v, boolean rleRepeat) {
         Opts first = new Opts(true, true, rleRepeat);
         String best = encodeWith(v, first);
         if (best != null && first.sawNested) {
@@ -443,10 +514,12 @@ public final class DocCodec {
     }
 
     public static void encode(Object value, java.io.OutputStream out) throws java.io.IOException {
+        checkDepth(value);
         ByteDocCodec.encode(value, out);
     }
 
     public static byte[] encodeToBytes(Object value) {
+        checkDepth(value);
         return ByteDocCodec.encodeToBytes(value);
     }
 
