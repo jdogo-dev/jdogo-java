@@ -1990,6 +1990,9 @@ public final class DocCodec {
                     long cur = Long.parseLong(suf);
                     sb.append(cur - f.prev);
                     f.prev = cur;
+                } else if (!suf.isEmpty() && (suf.charAt(0) == '~' || suf.charAt(0) == '^')) {
+                    // Readers take a leading '~' as null and a lone '^' as "same as above" in affix columns too
+                    quote(sb, suf);
                 } else {
                     writeRawString(sb, suf, inWrap, false);
                 }

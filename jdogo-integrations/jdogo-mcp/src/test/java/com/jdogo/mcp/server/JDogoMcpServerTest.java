@@ -78,8 +78,9 @@ class JDogoMcpServerTest {
         JsonNode tools = node.get("result").get("tools");
 
         assertThat(tools.isArray()).isTrue();
-        assertThat(tools.size()).isEqualTo(4);
-        assertThat(tools.toString()).contains("jdogo_diff", "jdogo_patch", "jdogo_compress", "jdogo_tokens");
+        assertThat(tools.size()).isEqualTo(8);
+        assertThat(tools.toString()).contains("jdogo_diff", "jdogo_patch", "jdogo_compress", "jdogo_tokens",
+                "jdogo_decode", "jdogo_prompt", "jdogo_schema_card", "jdogo_compute");
     }
 
     @Test
@@ -148,5 +149,30 @@ class JDogoMcpServerTest {
         JsonNode tokenNode = mapper.readTree(tokenResp);
         int tokenCount = Integer.parseInt(tokenNode.get("result").get("content").get(0).get("text").asText());
         assertThat(tokenCount).isGreaterThan(0);
+    }
+
+    private String call(String tool, Map<String, String> arguments) throws Exception {
+        Map<String, Object> req = Map.of("jsonrpc", "2.0", "id", 42, "method", "tools/call",
+                "params", Map.of("name", tool, "arguments", arguments));
+        JsonNode node = mapper.readTree(server.handleMessage(mapper.writeValueAsString(req)));
+        return node.get("result").get("content").get(0).get("text").asText();
+    }
+
+    @Test
+    @DisplayName("Agents get exact answers, schema cards, prompts and decoded data over MCP")
+    void testAnswerTools() throws Exception {
+        String rows = "[{\"city\":\"Cairo\",\"qty\":3,\"open\":true},{\"city\":\"Lima\",\"qty\":5,\"open\":false},"
+                + "{\"city\":\"Cairo\",\"qty\":8,\"open\":true}]";
+        JsonNode sum = mapper.readTree(call("jdogo_compute", Map.of("expression", "sum(qty) where city = \"Cairo\"", "json", rows)));
+        assertThat(sum.get("ok").asBoolean()).isTrue();
+        assertThat(sum.get("value").asDouble()).isEqualTo(11.0);
+        JsonNode bad = mapper.readTree(call("jdogo_compute", Map.of("expression", "sum(nope)", "json", rows)));
+        assertThat(bad.get("ok").asBoolean()).isFalse();
+        assertThat(call("jdogo_schema_card", Map.of("json", rows))).contains("Table: 3 rows").contains("city");
+        assertThat(call("jdogo_prompt", Map.of("question", "Which cities are open?", "json", rows)))
+                .contains("@city,qty,open").contains("Question: Which cities are open?");
+        String compact = call("jdogo_compress", Map.of("json", rows));
+        String doc = compact.substring(0, compact.indexOf("\n#"));
+        assertThat(mapper.readTree(call("jdogo_decode", Map.of("jdogo", doc)))).isEqualTo(mapper.readTree(rows));
     }
 }

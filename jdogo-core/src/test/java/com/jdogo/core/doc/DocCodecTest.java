@@ -261,6 +261,26 @@ class DocCodecTest {
     }
 
     @Test
+    void testAffixMiddlesThatLookLikeMarkersRoundTrip() {
+        // A middle starting with '~' was read back as null, and a lone '^' as "same as the row above"
+        String[][] sets = {
+                {"PAY-X-~", "PAY-X-~2", "PAY-X-^", "PAY-X-^", "PAY-X-alpha"},
+                {"~@company.internal", "^@company.internal", "~1@company.internal", "x@company.internal"},
+                {"$US-PAY-alpha", "$US-PAY-beta", "$US-PAY-gamma", "$US-PAY-delta"},
+        };
+        for (String[] vals : sets) {
+            List<Object> rows = new ArrayList<>();
+            for (String v : vals) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("a", v);
+                rows.add(m);
+            }
+            String text = DocCodec.encode(rows);
+            assertThat(DocCodec.decode(text)).as(text).isEqualTo(rows);
+        }
+    }
+
+    @Test
     void testEncoderDepthLimitDefault64() {
         // Depth 64: 64 levels of nested single-element maps
         Map<String, Object> root64 = new HashMap<>();

@@ -87,7 +87,7 @@ public class JDogoMcpServer {
         
         ObjectNode serverInfo = res.putObject("serverInfo");
         serverInfo.put("name", "jdogo-mcp-server");
-        serverInfo.put("version", "2.0.0");
+        serverInfo.put("version", "2.1.0");
 
         ObjectNode caps = res.putObject("capabilities");
         caps.putObject("resources").put("subscribe", false);
@@ -143,6 +143,18 @@ public class JDogoMcpServer {
         return createSuccessResponse(id, res);
     }
 
+    private static void addTool(ArrayNode tools, String name, String description, String[][] props, String... required) {
+        ObjectNode tool = tools.addObject();
+        tool.put("name", name);
+        tool.put("description", description);
+        ObjectNode schema = tool.putObject("inputSchema");
+        schema.put("type", "object");
+        ObjectNode p = schema.putObject("properties");
+        for (String[] prop : props) p.putObject(prop[0]).put("type", "string").put("description", prop[1]);
+        ArrayNode req = schema.putArray("required");
+        for (String r : required) req.add(r);
+    }
+
     private JsonNode handleListTools(JsonNode id) {
         ObjectNode res = mapper.createObjectNode();
         ArrayNode tools = res.putArray("tools");
@@ -172,7 +184,7 @@ public class JDogoMcpServer {
         // 3. jdogo_compress
         ObjectNode toolCompress = tools.addObject();
         toolCompress.put("name", "jdogo_compress");
-        toolCompress.put("description", "Compress a JSON array or object table into a compact JDogo pipe-delimited string to save tokens.");
+        toolCompress.put("description", "Compress a JSON value into a JDogo document (keys once, then rows of values) to cut prompt tokens. Lossless.");
         ObjectNode compSchema = toolCompress.putObject("inputSchema");
         compSchema.put("type", "object");
         compSchema.putObject("properties").putObject("json").put("type", "string").put("description", "JSON payload to compress");
@@ -188,6 +200,21 @@ public class JDogoMcpServer {
         tokenProps.putObject("text").put("type", "string").put("description", "Input text");
         tokenProps.putObject("encoding").put("type", "string").put("description", "Tokenizer encoding: o200k_base or cl100k_base");
         tokenSchema.putArray("required").add("text");
+
+        // 5. jdogo_decode
+        addTool(tools, "jdogo_decode", "Decode a JDogo document (or plain JSON) back into JSON, exactly.",
+                new String[][] {{"jdogo", "JDogo document"}}, "jdogo");
+        // 6. jdogo_prompt
+        addTool(tools, "jdogo_prompt", "Build the prompt JDogo sends to a model: a short instruction, the data in JDogo, and the question.",
+                new String[][] {{"question", "The question about the data"}, {"json", "The data as a JSON string"}}, "question", "json");
+        // 7. jdogo_schema_card
+        addTool(tools, "jdogo_schema_card", "Summarise a table as a schema card (columns, types, ranges, example values) instead of sending its rows.",
+                new String[][] {{"json", "A JSON array of objects"}}, "json");
+        // 8. jdogo_compute
+        addTool(tools, "jdogo_compute",
+                "Compute an exact answer over a table locally, from a query such as 'count where status = \"open\"', "
+                        + "'sum(total) where region in [\"EU\"]' or 'avg(price)'. Use it for counts and totals instead of reading rows.",
+                new String[][] {{"expression", "The query"}, {"json", "A JSON array of objects"}}, "expression", "json");
 
         return createSuccessResponse(id, res);
     }
@@ -232,6 +259,28 @@ public class JDogoMcpServer {
                 EncodingType encodingType = "cl100k_base".equalsIgnoreCase(enc) ? EncodingType.CL100K_BASE : EncodingType.O200K_BASE;
                 int count = ModelTokenizer.countTokens(text, encodingType);
                 content.put("text", String.valueOf(count));
+            }
+            case "jdogo_decode" -> {
+                Object decoded = com.jdogo.core.doc.DocCodec.decode(args.get("jdogo").asText());
+                content.put("text", mapper.writeValueAsString(decoded));
+            }
+            case "jdogo_prompt" -> {
+                Object data = mapper.readValue(args.get("json").asText(), Object.class);
+                content.put("text", com.jdogo.ai.JDogoAI.formatQueryPrompt(args.get("question").asText(), data));
+            }
+            case "jdogo_schema_card" -> {
+                Object data = mapper.readValue(args.get("json").asText(), Object.class);
+                content.put("text", com.jdogo.ai.compute.JDogoCompute.generateSchemaCard(data));
+            }
+            case "jdogo_compute" -> {
+                Object data = mapper.readValue(args.get("json").asText(), Object.class);
+                com.jdogo.ai.compute.JDogoCompute.ComputeResult r =
+                        com.jdogo.ai.compute.JDogoCompute.runCompute(args.get("expression").asText(), data);
+                ObjectNode out = mapper.createObjectNode();
+                out.put("ok", r.ok());
+                out.set("value", mapper.valueToTree(r.value()));
+                if (r.error() != null) out.put("error", r.error());
+                content.put("text", mapper.writeValueAsString(out));
             }
             default -> {
                 return createErrorResponse(id, -32601, "Unknown tool: " + toolName);
