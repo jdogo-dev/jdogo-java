@@ -155,7 +155,9 @@ public class JDogoCoreMapper implements JDogoMapper {
             }
         }
         if (!allowed) {
-            throw new JDogoDeserializationException("Target class is not permitted by polymorphic security allowlist: " + className);
+            String pkg = className.contains(".") ? className.substring(0, className.lastIndexOf('.') + 1) : className;
+            throw new JDogoDeserializationException("Target class is not permitted by polymorphic security allowlist: "
+                    + className + ". Allow your package with JDogoConfig.builder().allowPolymorphicPrefix(\"" + pkg + "\")");
         }
     }
 

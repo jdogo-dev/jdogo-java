@@ -20,6 +20,7 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
     private final String host;
     private final int port;
     private final int timeoutMs;
+    private final String password;
     private Socket socket;
     private BufferedInputStream in;
     private BufferedOutputStream out;
@@ -29,9 +30,17 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
     }
 
     public SocketRedisAdapter(String host, int port, int timeoutMs) {
+        this(host, port, timeoutMs, null);
+    }
+
+    /**
+     * @param password sent with AUTH on every (re)connection; null or empty for a server without a password
+     */
+    public SocketRedisAdapter(String host, int port, int timeoutMs, String password) {
         this.host = host;
         this.port = port;
         this.timeoutMs = timeoutMs;
+        this.password = password == null || password.isEmpty() ? null : password;
         connect();
     }
 
@@ -44,6 +53,10 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
             socket.setTcpNoDelay(true);
             in = new BufferedInputStream(socket.getInputStream());
             out = new BufferedOutputStream(socket.getOutputStream());
+            if (password != null) {
+                writeCommand("AUTH", password);
+                readResponse();
+            }
         } catch (IOException e) {
             closeQuietly();
             throw new RuntimeException("Failed to connect to Redis at " + host + ":" + port + ": " + e.getMessage(), e);
@@ -206,6 +219,26 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
     @Override
     public void flushAll() {
         execute("FLUSHALL");
+    }
+
+    /** SCAN for keys under {@code prefix} and delete them in batches; never blocks Redis like KEYS would. */
+    @Override
+    public void deleteByPrefix(String prefix) {
+        String pattern = prefix.replaceAll("([*?\\[\\]\\\\])", "\\\\$1") + "*";
+        String cursor = "0";
+        do {
+            Object res = execute("SCAN", cursor, "MATCH", pattern, "COUNT", "500");
+            if (!(res instanceof List<?> reply) || reply.size() != 2) {
+                throw new IllegalStateException("Unexpected SCAN reply: " + res);
+            }
+            cursor = String.valueOf(reply.get(0));
+            if (reply.get(1) instanceof List<?> keys && !keys.isEmpty()) {
+                String[] cmd = new String[keys.size() + 1];
+                cmd[0] = "DEL";
+                for (int i = 0; i < keys.size(); i++) cmd[i + 1] = String.valueOf(keys.get(i));
+                execute(cmd);
+            }
+        } while (!"0".equals(cursor));
     }
 
     @Override

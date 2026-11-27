@@ -2,8 +2,7 @@ package com.jdogo.jackson;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.jdogo.api.FormatMode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,57 +21,46 @@ class JDogoJacksonTest {
         codec = new JDogoTreeCodec(objectMapper);
     }
 
-    @Test
-    @DisplayName("Converts Jackson ArrayNode to JDogo Compact tabular format and back")
-    void testArrayNodeToJDogoRoundTrip() throws Exception {
-        ArrayNode array = objectMapper.createArrayNode();
-
-        ObjectNode row1 = objectMapper.createObjectNode();
-        row1.put("id", 101);
-        row1.put("name", "Alice");
-        row1.put("active", true);
-
-        ObjectNode row2 = objectMapper.createObjectNode();
-        row2.put("id", 102);
-        row2.put("name", "Bob");
-        row2.put("active", false);
-
-        array.add(row1);
-        array.add(row2);
-
-        // Convert to JDogo
-        String jdogoWire = codec.toJDogo(array);
-        assertThat(jdogoWire).contains("@id,name,active");
-        assertThat(jdogoWire).contains("101|Alice|true");
-        assertThat(jdogoWire).contains("102|Bob|false");
-
-        // Convert back to JsonNode
-        JsonNode restored = codec.fromJDogo(jdogoWire);
-        assertThat(restored.isArray()).isTrue();
-        assertThat(restored.size()).isEqualTo(2);
-
-        assertThat(restored.get(0).get("id").asInt()).isEqualTo(101);
-        assertThat(restored.get(0).get("name").asText()).isEqualTo("Alice");
-        assertThat(restored.get(0).get("active").asBoolean()).isTrue();
-
-        assertThat(restored.get(1).get("id").asInt()).isEqualTo(102);
-        assertThat(restored.get(1).get("name").asText()).isEqualTo("Bob");
-        assertThat(restored.get(1).get("active").asBoolean()).isFalse();
+    private JsonNode json(String text) throws Exception {
+        return objectMapper.readTree(text);
     }
 
     @Test
-    @DisplayName("Converts single ObjectNode to JDogo Compact and back")
+    @DisplayName("A table round-trips and is written as a 2.x document")
+    void testArrayNodeToJDogoRoundTrip() throws Exception {
+        JsonNode array = json("[{\"id\":101,\"name\":\"Alice\",\"active\":true},{\"id\":102,\"name\":\"Bob\",\"active\":false}]");
+
+        String wire = codec.toJDogo(array);
+        assertThat(wire).isEqualTo("@id,name,active\n101,Alice,true\n102,Bob,false");
+        assertThat(codec.fromJDogo(wire)).isEqualTo(array);
+    }
+
+    @Test
+    @DisplayName("A single object round-trips")
     void testSingleObjectNodeRoundTrip() throws Exception {
-        ObjectNode obj = objectMapper.createObjectNode();
-        obj.put("sku", "ITEM-99");
-        obj.put("price", 49.99);
+        JsonNode obj = json("{\"sku\":\"ITEM-99\",\"price\":49.99}");
+        JsonNode restored = codec.fromJDogo(codec.toJDogo(obj));
+        assertThat(restored).isEqualTo(obj);
+    }
 
-        String wire = codec.toJDogo(obj);
-        assertThat(wire).startsWith("@sku,price\nITEM-99|49.99");
+    @Test
+    @DisplayName("Nested values, number-like strings, nulls and one-row tables survive")
+    void testLossless() throws Exception {
+        for (String text : new String[] {
+                "[{\"id\":1,\"zip\":\"007\",\"tags\":[\"a\",\"b\"],\"user\":{\"name\":\"Ana\",\"x\":null}}]",
+                "[{\"a\":1},{\"b\":2}]",
+                "[]", "{}", "[1,\"2\",true,null]", "\"plain\"", "42",
+                "{\"text\":\"commas, | pipes ; and \\\"quotes\\\"\"}" }) {
+            JsonNode node = json(text);
+            assertThat(codec.fromJDogo(codec.toJDogo(node))).as(text).isEqualTo(node);
+            assertThat(codec.fromJDogo(codec.toJDogo(node, FormatMode.TYPED))).as("typed " + text).isEqualTo(node);
+        }
+        assertThat(codec.fromJDogo(codec.toJDogo(objectMapper.nullNode())).isNull()).isTrue();
+    }
 
-        JsonNode restored = codec.fromJDogo(wire);
-        assertThat(restored.isObject()).isTrue();
-        assertThat(restored.get("sku").asText()).isEqualTo("ITEM-99");
-        assertThat(restored.get("price").asDouble()).isEqualTo(49.99);
+    @Test
+    @DisplayName("Plain JSON is accepted as input")
+    void testReadsJson() throws Exception {
+        assertThat(codec.fromJDogo("{\"a\":[1,2]}")).isEqualTo(json("{\"a\":[1,2]}"));
     }
 }

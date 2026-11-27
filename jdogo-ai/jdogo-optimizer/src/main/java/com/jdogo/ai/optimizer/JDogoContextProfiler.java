@@ -26,6 +26,11 @@ public final class JDogoContextProfiler implements Serializable {
             double estimatedPrefillTokensPerSec
     ) implements Serializable {}
 
+    /*
+     * The presets below are examples: list prices the providers published in late 2024, and rough
+     * prefill speeds. Prices change and newer models exist, so for real estimates pass your own list
+     * to JDogoContextProfiler(List) with today's prices.
+     */
     public static final LlmModel GPT_4O = new LlmModel(
             "gpt-4o", "GPT-4o (OpenAI)", 2.50, 10.00, 128_000, 150.0
     );

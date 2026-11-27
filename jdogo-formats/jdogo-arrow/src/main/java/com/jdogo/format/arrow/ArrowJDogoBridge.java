@@ -5,8 +5,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
- * Zero-copy high-throughput streaming bridge between columnar vector batches
- * and JDogo tabular representation without allocating intermediate POJOs or maps.
+ * Moves column batches ({@link ArrowColumnBatch}: int, long, double, boolean and string vectors with null
+ * masks) to and from JDogo table documents. Copy your Apache Arrow vectors into these, or build them from
+ * any columnar source; the text is the same 2.x document every SDK reads. Nulls stay nulls.
+ * Reading also accepts the 1.x pipe-delimited form.
  */
 public final class ArrowJDogoBridge {
 
@@ -21,36 +23,101 @@ public final class ArrowJDogoBridge {
 
         int colCount = batch.getColumnCount();
         int rowCount = batch.getRowCount();
-
-        // 1. Write Header: @col1,col2,col3...
-        writer.write("@");
-        for (int c = 0; c < colCount; c++) {
-            if (c > 0) writer.write(",");
-            writer.write(escapeHeader(batch.getVector(c).getName()));
-        }
-        writer.write("\n");
-
-        // 2. Stream Rows directly from column vector buffers
+        List<Map<String, Object>> rows = new ArrayList<>(rowCount);
         for (int r = 0; r < rowCount; r++) {
+            Map<String, Object> row = new LinkedHashMap<>(colCount * 2);
             for (int c = 0; c < colCount; c++) {
-                if (c > 0) writer.write("|");
                 ArrowColumnVector v = batch.getVector(c);
-                if (!v.isNull(r)) {
-                    writer.write(escapeCell(v.getString(r)));
-                }
+                row.put(v.getName(), cellValue(v, r));
             }
-            writer.write("\n");
+            rows.add(row);
         }
+        writer.write(com.jdogo.core.doc.DocCodec.encode(rows));
         writer.flush();
     }
 
-    /**
-     * Deserializes a JDogo tabular compact stream directly into typed column vectors.
-     */
+    private static Object cellValue(ArrowColumnVector v, int r) {
+        if (v.isNull(r)) return null;
+        if (v instanceof ArrowColumnVector.IntVector iv) return iv.get(r);
+        if (v instanceof ArrowColumnVector.LongVector lv) return lv.get(r);
+        if (v instanceof ArrowColumnVector.DoubleVector dv) return dv.get(r);
+        if (v instanceof ArrowColumnVector.BooleanVector bv) return bv.get(r);
+        if (v instanceof ArrowColumnVector.StringVector sv) return sv.get(r);
+        return v.getString(r);
+    }
+
     public static ArrowColumnBatch importFromJDogo(Reader reader, List<Class<?>> targetTypes) throws IOException {
         Objects.requireNonNull(reader, "reader required");
         Objects.requireNonNull(targetTypes, "targetTypes required");
 
+        StringBuilder all = new StringBuilder();
+        char[] buf = new char[8192];
+        for (int n; (n = reader.read(buf)) > 0; ) all.append(buf, 0, n);
+        String text = all.toString();
+        Object tree;
+        try {
+            tree = com.jdogo.core.doc.DocCodec.decode(text);
+        } catch (IllegalArgumentException e) {
+            return importLegacy(new StringReader(text), targetTypes); // 1.x pipe-delimited text
+        }
+        if (!(tree instanceof List<?> list)) {
+            throw new IllegalArgumentException("Expected a JDogo table (a list of objects)");
+        }
+        List<String> names = new ArrayList<>();
+        for (Object row : list) {
+            if (!(row instanceof Map<?, ?> m)) throw new IllegalArgumentException("Expected a JDogo table (a list of objects)");
+            for (Object k : m.keySet()) if (!names.contains(String.valueOf(k))) names.add(String.valueOf(k));
+        }
+        if (names.size() != targetTypes.size()) {
+            throw new IllegalArgumentException(String.format("Column count mismatch: the table has %d columns, but %d types provided",
+                    names.size(), targetTypes.size()));
+        }
+        int rows = list.size();
+        List<ArrowColumnVector> vectors = new ArrayList<>(names.size());
+        for (int c = 0; c < names.size(); c++) {
+            String name = names.get(c);
+            Class<?> type = targetTypes.get(c);
+            boolean[] nulls = new boolean[rows];
+            Object[] vals = new Object[rows];
+            for (int r = 0; r < rows; r++) {
+                vals[r] = ((Map<?, ?>) list.get(r)).get(name);
+                nulls[r] = vals[r] == null;
+            }
+            if (type == Integer.class || type == int.class) {
+                int[] data = new int[rows];
+                for (int r = 0; r < rows; r++) if (!nulls[r]) data[r] = number(vals[r], name).intValue();
+                vectors.add(new ArrowColumnVector.IntVector(name, data, nulls));
+            } else if (type == Long.class || type == long.class) {
+                long[] data = new long[rows];
+                for (int r = 0; r < rows; r++) if (!nulls[r]) data[r] = number(vals[r], name).longValue();
+                vectors.add(new ArrowColumnVector.LongVector(name, data, nulls));
+            } else if (type == Double.class || type == double.class) {
+                double[] data = new double[rows];
+                for (int r = 0; r < rows; r++) if (!nulls[r]) data[r] = number(vals[r], name).doubleValue();
+                vectors.add(new ArrowColumnVector.DoubleVector(name, data, nulls));
+            } else if (type == Boolean.class || type == boolean.class) {
+                boolean[] data = new boolean[rows];
+                for (int r = 0; r < rows; r++) {
+                    if (nulls[r]) continue;
+                    if (!(vals[r] instanceof Boolean b)) throw new IllegalArgumentException("Column " + name + ": expected true or false, found " + vals[r]);
+                    data[r] = b;
+                }
+                vectors.add(new ArrowColumnVector.BooleanVector(name, data, nulls));
+            } else {
+                String[] data = new String[rows];
+                for (int r = 0; r < rows; r++) data[r] = nulls[r] ? null : String.valueOf(vals[r]);
+                vectors.add(new ArrowColumnVector.StringVector(name, data));
+            }
+        }
+        return new ArrowColumnBatch(vectors);
+    }
+
+    private static Number number(Object v, String column) {
+        if (v instanceof Number n) return n;
+        throw new IllegalArgumentException("Column " + column + ": expected a number, found " + v);
+    }
+
+    private static ArrowColumnBatch importLegacy(Reader reader, List<Class<?>> targetTypes) throws IOException {
         BufferedReader br = (reader instanceof BufferedReader b) ? b : new BufferedReader(reader);
         String headerLine = br.readLine();
         if (headerLine == null || !headerLine.startsWith("@")) {
@@ -148,15 +215,6 @@ public final class ArrowJDogoBridge {
         }
 
         return new ArrowColumnBatch(vectors);
-    }
-
-    private static String escapeHeader(String name) {
-        return name.replace(",", "\\,");
-    }
-
-    private static String escapeCell(String s) {
-        if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "\\n").replace("\r", "\\r");
     }
 
     private static String unescapeCell(String s) {

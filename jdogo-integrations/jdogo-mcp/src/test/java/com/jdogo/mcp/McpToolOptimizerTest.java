@@ -29,6 +29,6 @@ public class McpToolOptimizerTest {
 
         assertTrue(response.getMetadata().containsKey("jdogo_optimized"));
         assertTrue(response.getMetadata().containsKey("jdogo_format"));
-        assertTrue(response.getContent().get(0).text().contains("srv-eu-0"));
+        assertTrue(response.getContent().get(0).text().contains("srv-eu-")); // may be lifted into a ^prefix header
     }
 }

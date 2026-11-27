@@ -31,8 +31,14 @@ class ArrowJDogoBridgeTest {
         String wire = sw.toString();
 
         assertThat(wire).startsWith("@id,symbol,price,active\n");
-        assertThat(wire).contains("101|AAPL|230.5|true\n");
-        assertThat(wire).contains("103|NVDA|135.0|false\n");
+        assertThat(wire).contains("101,AAPL,230.5,true\n");
+        assertThat(wire).endsWith("103,NVDA,135.0,false");
+
+        // The same document every SDK reads; and back into vectors with the same values
+        ArrowColumnBatch back = ArrowJDogoBridge.importFromJDogo(new java.io.StringReader(wire),
+                List.of(Integer.class, String.class, Double.class, Boolean.class));
+        assertThat(back.getRowCount()).isEqualTo(3);
+        assertThat(((ArrowColumnVector.DoubleVector) back.getVector("price")).get(2)).isEqualTo(135.0);
     }
 
     @Test
@@ -60,5 +66,29 @@ class ArrowJDogoBridgeTest {
         assertThat(symVec.get(1)).isEqualTo("MSFT");
         assertThat(priceVec.get(2)).isEqualTo(135.0);
         assertThat(actVec.get(2)).isFalse();
+    }
+
+    @Test
+    @DisplayName("Nulls survive the round trip")
+    void testNullsRoundTrip() throws Exception {
+        ArrowColumnBatch batch = new ArrowColumnBatch(List.of(
+                new ArrowColumnVector.IntVector("n", new int[] {1, 0}, new boolean[] {false, true}),
+                new ArrowColumnVector.StringVector("s", new String[] {null, "x|y, z"})));
+        StringWriter sw = new StringWriter();
+        ArrowJDogoBridge.exportToJDogo(batch, sw);
+        assertThat(com.jdogo.core.doc.DocCodec.decode(sw.toString()))
+                .isEqualTo(List.of(mapOf("n", 1, "s", null), mapOf("n", null, "s", "x|y, z")));
+        ArrowColumnBatch back = ArrowJDogoBridge.importFromJDogo(new java.io.StringReader(sw.toString()),
+                List.of(Integer.class, String.class));
+        assertThat(back.getVector("n").isNull(1)).isTrue();
+        assertThat(back.getVector("s").isNull(0)).isTrue();
+        assertThat(((ArrowColumnVector.StringVector) back.getVector("s")).get(1)).isEqualTo("x|y, z");
+    }
+
+    private static java.util.Map<String, Object> mapOf(String k1, Object v1, String k2, Object v2) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put(k1, v1);
+        m.put(k2, v2);
+        return m;
     }
 }

@@ -1,37 +1,141 @@
 package com.jdogo.spring.boot;
 
+import com.fasterxml.jackson.databind.JavaType;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jdogo.api.JDogoConfig;
 import com.jdogo.api.JDogoMapper;
+import com.jdogo.core.doc.DocCodec;
 import com.jdogo.core.mapper.JDogoCoreMapper;
+import org.springframework.http.HttpInputMessage;
+import org.springframework.http.HttpOutputMessage;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.AbstractGenericHttpMessageConverter;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.http.converter.HttpMessageNotWritableException;
 
-import java.io.*;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Type;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
-public class JDogoHttpMessageConverter {
+/**
+ * Reads and writes request and response bodies as JDogo 2.x documents, the same bytes the Python and
+ * TypeScript middleware send, so services in all three languages can talk to each other.
+ *
+ * <p>Your types are bound with the application's Jackson {@link ObjectMapper}, so Jackson annotations,
+ * date settings and modules apply exactly as they do for JSON. Only the text on the wire changes.
+ *
+ * <p>Handles {@code application/jdogo}, {@code application/jdogo+compact}, {@code application/jdogo+typed}
+ * and {@code application/x-jdogo} (the name in the specification).
+ */
+public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConverter<Object> {
 
     public static final String MEDIA_TYPE_JDOGO = "application/jdogo";
     public static final String MEDIA_TYPE_COMPACT = "application/jdogo+compact";
     public static final String MEDIA_TYPE_TYPED = "application/jdogo+typed";
+    public static final String MEDIA_TYPE_SPEC = "application/x-jdogo";
+
+    private static final String TYPED_MARKER = "!JDOGO/2 @doc\n";
 
     private final JDogoMapper mapper;
-    private final Charset defaultCharset;
+    private final ObjectMapper objectMapper;
+    private final JDogoConfig limits;
 
     public JDogoHttpMessageConverter() {
         this(JDogoCoreMapper.create());
     }
 
     public JDogoHttpMessageConverter(JDogoMapper mapper) {
-        this(mapper, StandardCharsets.UTF_8);
+        this(mapper, new ObjectMapper().findAndRegisterModules(), JDogoConfig.defaults());
     }
 
     public JDogoHttpMessageConverter(JDogoMapper mapper, Charset defaultCharset) {
+        this(mapper);
+        setDefaultCharset(defaultCharset);
+    }
+
+    /**
+     * @param objectMapper binds request and response objects (Spring Boot passes its own)
+     * @param limits       nesting depth and collection size limits applied when reading
+     */
+    public JDogoHttpMessageConverter(JDogoMapper mapper, ObjectMapper objectMapper, JDogoConfig limits) {
+        super(MediaType.parseMediaType(MEDIA_TYPE_JDOGO),
+                MediaType.parseMediaType(MEDIA_TYPE_COMPACT),
+                MediaType.parseMediaType(MEDIA_TYPE_TYPED),
+                MediaType.parseMediaType(MEDIA_TYPE_SPEC));
+        setDefaultCharset(StandardCharsets.UTF_8);
         this.mapper = mapper;
-        this.defaultCharset = defaultCharset;
+        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper().findAndRegisterModules();
+        this.limits = limits != null ? limits : JDogoConfig.defaults();
     }
 
     public JDogoMapper getMapper() {
         return mapper;
     }
+
+    @Override
+    protected boolean supports(Class<?> clazz) {
+        return true;
+    }
+
+    @Override
+    public Object read(Type type, Class<?> contextClass, HttpInputMessage inputMessage)
+            throws IOException, HttpMessageNotReadableException {
+        return readTree(inputMessage.getBody(), objectMapper.constructType(type == null ? Object.class : type),
+                inputMessage);
+    }
+
+    @Override
+    protected Object readInternal(Class<?> clazz, HttpInputMessage inputMessage)
+            throws IOException, HttpMessageNotReadableException {
+        return readTree(inputMessage.getBody(), objectMapper.constructType(clazz), inputMessage);
+    }
+
+    private Object readTree(InputStream body, JavaType target, HttpInputMessage inputMessage) throws IOException {
+        String text = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+        if (text.startsWith(TYPED_MARKER)) {
+            text = text.substring(TYPED_MARKER.length());
+        }
+        Object tree;
+        try {
+            tree = DocCodec.decode(text, limits.getMaxDepth(), limits.getMaxCollectionSize());
+        } catch (IllegalArgumentException e) {
+            if (String.valueOf(e.getMessage()).startsWith("Maximum")) {
+                throw new HttpMessageNotReadableException("Invalid JDogo body: " + e.getMessage(), e, inputMessage);
+            }
+            // Not a 2.x document: a 1.x body from an older client, which the mapper still reads
+            try {
+                return mapper.read(new java.io.ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)), target.getRawClass());
+            } catch (RuntimeException legacy) {
+                throw new HttpMessageNotReadableException("Invalid JDogo body: " + e.getMessage(), e, inputMessage);
+            }
+        }
+        try {
+            return objectMapper.convertValue(tree, target);
+        } catch (RuntimeException e) {
+            throw new HttpMessageNotReadableException("JDogo body does not match " + target + ": " + e.getMessage(), e, inputMessage);
+        }
+    }
+
+    @Override
+    protected void writeInternal(Object value, Type type, HttpOutputMessage outputMessage)
+            throws IOException, HttpMessageNotWritableException {
+        String text;
+        try {
+            text = DocCodec.encode(objectMapper.convertValue(value, Object.class));
+        } catch (RuntimeException e) {
+            throw new HttpMessageNotWritableException("Could not write JDogo: " + e.getMessage(), e);
+        }
+        MediaType contentType = outputMessage.getHeaders().getContentType();
+        if (contentType != null && contentType.isCompatibleWith(MediaType.parseMediaType(MEDIA_TYPE_TYPED))) {
+            text = TYPED_MARKER + text;
+        }
+        outputMessage.getBody().write(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    // Plain helpers for use outside Spring MVC.
 
     public boolean canRead(Class<?> clazz, String mediaType) {
         return isSupportedMediaType(mediaType);
@@ -42,17 +146,25 @@ public class JDogoHttpMessageConverter {
     }
 
     public boolean isSupportedMediaType(String mediaType) {
-        if (mediaType == null) return false;
-        return mediaType.contains(MEDIA_TYPE_JDOGO) ||
-               mediaType.contains(MEDIA_TYPE_COMPACT) ||
-               mediaType.contains(MEDIA_TYPE_TYPED);
+        if (mediaType == null || mediaType.isBlank()) return false;
+        try {
+            MediaType type = MediaType.parseMediaType(mediaType);
+            return !type.isWildcardType() && !type.isWildcardSubtype()
+                    && getSupportedMediaTypes().stream().anyMatch(m -> m.includes(type));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     public <T> T read(Class<T> clazz, InputStream inputStream) throws IOException {
-        return mapper.read(inputStream, clazz);
+        return clazz.cast(readTree(inputStream, objectMapper.constructType(clazz), null));
     }
 
     public void write(Object t, String contentType, OutputStream outputStream) throws IOException {
-        mapper.write(t, outputStream);
+        String text = DocCodec.encode(objectMapper.convertValue(t, Object.class));
+        if (contentType != null && contentType.startsWith(MEDIA_TYPE_TYPED)) {
+            text = TYPED_MARKER + text;
+        }
+        outputStream.write(text.getBytes(StandardCharsets.UTF_8));
     }
 }
