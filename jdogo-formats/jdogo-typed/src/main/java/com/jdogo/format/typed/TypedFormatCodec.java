@@ -275,7 +275,8 @@ public class TypedFormatCodec implements FormatCodec {
         String text = all.toString();
         String docMarker = "!JDOGO/2 @doc\n";
         if (text.startsWith(docMarker)) {
-            return (T) DocCodec.decode(text.substring(docMarker.length()), config.getMaxDepth(), config.getMaxCollectionSize());
+            Object tree = DocCodec.decode(text.substring(docMarker.length()), config.getMaxDepth(), config.getMaxCollectionSize());
+            return com.jdogo.core.doc.DocBinder.fromTree(tree, genericType != null ? genericType : type);
         }
         reader = new java.io.StringReader(text);
         BufferedReader br = (reader instanceof BufferedReader b) ? b : new BufferedReader(reader);

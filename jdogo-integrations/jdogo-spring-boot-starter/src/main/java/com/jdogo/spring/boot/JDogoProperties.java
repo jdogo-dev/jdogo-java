@@ -2,7 +2,12 @@ package com.jdogo.spring.boot;
 
 import com.jdogo.api.FormatMode;
 import com.jdogo.api.JDogoConfig;
+import org.springframework.boot.context.properties.ConfigurationProperties;
 
+/**
+ * Settings under {@code jdogo.*}, for example {@code jdogo.max-depth=32} or {@code jdogo.format-mode=typed}.
+ */
+@ConfigurationProperties(prefix = "jdogo")
 public class JDogoProperties {
 
     private FormatMode formatMode = FormatMode.COMPACT;
@@ -12,6 +17,16 @@ public class JDogoProperties {
     private long maxPayloadBytes = JDogoConfig.DEFAULT_MAX_PAYLOAD_BYTES;
     private boolean referenceTracking = false;
     private boolean strictTypeValidation = true;
+    private final Http http = new Http();
+
+    /** {@code jdogo.http.enabled}: add the JDogo message converter to Spring MVC (default true). */
+    public static class Http {
+        private boolean enabled = true;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+    }
+
+    public Http getHttp() { return http; }
 
     public FormatMode getFormatMode() { return formatMode; }
     public void setFormatMode(FormatMode formatMode) { this.formatMode = formatMode; }

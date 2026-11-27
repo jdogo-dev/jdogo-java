@@ -54,8 +54,8 @@ class JDogoKotlinTest {
         val original = KotlinUser(100L, "kotlin_dev", true)
         val encoded = mapper.encode(original)
 
-        assertThat(encoded).contains("@id,username,active")
-        assertThat(encoded).contains("100|kotlin_dev|true")
+        // The 2.x document every SDK reads; jdogo.dumps writes the same text in Python
+        assertThat(encoded).isEqualTo("{id:100,username:kotlin_dev,active:true}")
 
         val decoded: KotlinUser = mapper.decode(encoded)
         assertThat(decoded).isEqualTo(original)

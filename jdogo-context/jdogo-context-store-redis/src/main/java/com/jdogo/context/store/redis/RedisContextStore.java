@@ -54,7 +54,8 @@ public class RedisContextStore implements ContextStore {
             log.info("Connected successfully to Redis server at {}:{}", host, port);
             return new RedisContextStore("jdogo:context:", ttlSeconds, new SocketRedisAdapter(host, port));
         } else {
-            log.info("Redis server not reachable at {}:{}. Falling back to high-speed in-memory simulation.", host, port);
+            log.warn("Redis server not reachable at {}:{}. Falling back to an in-memory store: snapshots are not shared "
+                    + "between processes and are lost on restart.", host, port);
             return new RedisContextStore("jdogo:context:", ttlSeconds, new InMemoryRedisAdapter());
         }
     }
@@ -68,6 +69,7 @@ public class RedisContextStore implements ContextStore {
         String latestKey = buildKey(tenant, contextId, "latest");
         String versionKey = buildKey(tenant, contextId, "v" + version);
         String indexKey = buildTenantIndexKey(tenant);
+        String versionsKey = buildKey(tenant, contextId, "versions");
 
         String wire = snapshot.toWireFormat();
 
@@ -77,10 +79,13 @@ public class RedisContextStore implements ContextStore {
         client.set(versionKey, wire);
         // Add to tenant context index set
         client.sadd(indexKey, contextId);
+        // Remember the version key so delete() can remove it
+        client.sadd(versionsKey, versionKey);
 
         if (ttlSeconds > 0) {
             client.expire(latestKey, ttlSeconds);
             client.expire(versionKey, ttlSeconds);
+            client.expire(versionsKey, ttlSeconds);
             client.expire(indexKey, ttlSeconds);
         }
 
@@ -122,7 +127,13 @@ public class RedisContextStore implements ContextStore {
         String latestKey = buildKey(tenantId, contextId, "latest");
         String indexKey = buildTenantIndexKey(tenantId);
 
+        String versionsKey = buildKey(tenantId, contextId, "versions");
+
         client.srem(indexKey, contextId);
+        for (String versionKey : client.smembers(versionsKey)) {
+            client.del(versionKey);
+        }
+        client.del(versionsKey);
         return client.del(latestKey) > 0;
     }
 
@@ -135,8 +146,11 @@ public class RedisContextStore implements ContextStore {
     }
 
     @Override
+    /**
+     * Deletes every key under this store's prefix. Other data in the same Redis database is left alone.
+     */
     public void clear() {
-        client.flushAll();
+        client.deleteByPrefix(keyPrefix);
     }
 
     public long getTtlSeconds() {
@@ -190,6 +204,15 @@ public class RedisContextStore implements ContextStore {
         void srem(String key, String member);
         Set<String> smembers(String key);
         void flushAll();
+
+        /**
+         * Deletes every key that starts with {@code prefix}. Used by {@link RedisContextStore#clear()},
+         * which must never flush keys that belong to other applications.
+         */
+        default void deleteByPrefix(String prefix) {
+            throw new UnsupportedOperationException(
+                    getClass().getName() + " must implement deleteByPrefix for RedisContextStore.clear()");
+        }
     }
 
     /**
@@ -241,6 +264,12 @@ public class RedisContextStore implements ContextStore {
         public void flushAll() {
             strings.clear();
             sets.clear();
+        }
+
+        @Override
+        public void deleteByPrefix(String prefix) {
+            strings.keySet().removeIf(k -> k.startsWith(prefix));
+            sets.keySet().removeIf(k -> k.startsWith(prefix));
         }
     }
 }

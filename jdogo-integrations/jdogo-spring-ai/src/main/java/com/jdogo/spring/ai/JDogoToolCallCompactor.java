@@ -5,9 +5,9 @@ import com.jdogo.core.doc.DocCodec;
 import java.util.Map;
 
 /**
- * Drop-in tool call compactor for Spring AI, LangChain4j, and OpenAI tool calling.
- * Automatically transforms tool argument payloads and large structured tool outputs
- * into compact JDogo representation, slashing prompt token consumption by ~42%.
+ * Tool-call helper for any Java agent framework (Spring AI, LangChain4j, plain OpenAI or Anthropic clients).
+ * Writes tool results as JDogo documents and reads JDogo arguments back. It has no framework dependency:
+ * call it from inside your tool method.
  */
 public class JDogoToolCallCompactor {
 

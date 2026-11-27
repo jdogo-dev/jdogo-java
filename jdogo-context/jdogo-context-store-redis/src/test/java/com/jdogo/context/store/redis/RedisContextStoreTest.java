@@ -135,4 +135,31 @@ class RedisContextStoreTest {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
                 store.listContexts("tenant\nevil"));
     }
+
+    @Test
+    @DisplayName("clear() removes only this store's keys, never other data in Redis")
+    void testClearIsScopedToPrefix() {
+        RedisContextStore.InMemoryRedisAdapter redis = new RedisContextStore.InMemoryRedisAdapter();
+        redis.set("other-app:session", "keep me");
+        RedisContextStore scoped = new RedisContextStore("mine:", 0, redis);
+        scoped.save(new ContextSnapshot("c1", "t1", 1L, 1L, Map.of("a", 1)));
+
+        scoped.clear();
+
+        assertThat(scoped.load("t1", "c1")).isEmpty();
+        assertThat(redis.get("other-app:session")).isEqualTo("keep me");
+    }
+
+    @Test
+    @DisplayName("delete() also removes the version-pinned snapshots")
+    void testDeleteRemovesVersions() {
+        store.save(new ContextSnapshot("c1", "t1", 1L, 1L, Map.of("a", 1)));
+        store.save(new ContextSnapshot("c1", "t1", 2L, 2L, Map.of("a", 2)));
+
+        assertThat(store.delete("t1", "c1")).isTrue();
+
+        assertThat(store.loadVersion("t1", "c1", 1L)).isEmpty();
+        assertThat(store.loadVersion("t1", "c1", 2L)).isEmpty();
+        assertThat(store.listContexts("t1")).isEmpty();
+    }
 }

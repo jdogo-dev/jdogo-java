@@ -4,6 +4,7 @@ import com.jdogo.api.FormatMode;
 import com.jdogo.api.JDogoConfig;
 import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.codec.BuiltInCodecs;
+import com.jdogo.core.doc.DocBinder;
 import com.jdogo.core.doc.DocCodec;
 import com.jdogo.core.codec.ReferenceTracker;
 import com.jdogo.core.format.FormatCodec;
@@ -50,6 +51,13 @@ public class CompactFormatCodec implements FormatCodec {
         String doc = tryDocEncode(value);
         if (doc != null) {
             writer.write(doc);
+            return;
+        }
+
+        // Records, beans and collections of them: the same 2.x document, so every SDK reads it back exactly.
+        // Reference tracking (shared and cyclic objects) needs the object codec, which writes the 1.x form.
+        if (!config.isReferenceTracking()) {
+            writer.write(DocCodec.encode(DocBinder.toTree(value, config.getMaxDepth())));
             return;
         }
 
@@ -295,9 +303,23 @@ public class CompactFormatCodec implements FormatCodec {
         } else if (BuiltInCodecs.isScalar(type) && text.startsWith("\"")) {
             Object v = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
             return (T) BuiltInCodecs.parseScalar(String.valueOf(v), type);
+        } else if (!BuiltInCodecs.isScalar(type) && !isLegacyPayload(text)) {
+            // A 2.x document (from any SDK) bound to a record, bean or collection of them.
+            Object tree;
+            try {
+                tree = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
+            } catch (IllegalArgumentException e) {
+                if (String.valueOf(e.getMessage()).startsWith("Maximum")) throw e;
+                tree = LEGACY; // not a 2.x document: 1.x text, read below
+            }
+            if (tree != LEGACY) {
+                return DocBinder.fromTree(tree, genericType != null ? genericType : type);
+            }
         }
         return decodeLegacy(new StringReader(text), type, genericType, config);
     }
+
+    private static final Object LEGACY = new Object();
 
     private static boolean isGenericTarget(Class<?> type, Type genericType) {
         if (type == Object.class || Map.class.isAssignableFrom(type)) return true;
