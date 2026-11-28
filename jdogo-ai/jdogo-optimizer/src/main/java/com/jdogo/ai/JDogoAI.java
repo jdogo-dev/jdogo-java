@@ -829,125 +829,9 @@ public final class JDogoAI {
         }
     }
 
+    /** The independent check reported as AskResult.check; see JDogoCompute.verifyResult. */
     private static String verifyComputeResult(String expr, Object data, Object compVal) {
-        try {
-            List<?> list;
-            if (data instanceof List<?> l) {
-                list = l;
-            } else if (data instanceof Map<?, ?> m) {
-                list = List.of(m);
-            } else {
-                list = Collections.emptyList();
-            }
-            com.jdogo.ai.compute.JDogoCompute.Query query = com.jdogo.ai.compute.JDogoCompute.parseExpression(expr);
-            if (query.agg() instanceof com.jdogo.ai.compute.JDogoCompute.Ratio r) {
-                int numVal = 0;
-                for (Object row : list) {
-                    if (r.num().cond() == null || com.jdogo.ai.compute.JDogoCompute.evalCond(r.num().cond(), row)) {
-                        numVal++;
-                    }
-                }
-                int denVal = list.size();
-                if (r.den() != null && r.den().cond() != null) {
-                    denVal = 0;
-                    for (Object row : list) {
-                        if (com.jdogo.ai.compute.JDogoCompute.evalCond(r.den().cond(), row)) {
-                            denVal++;
-                        }
-                    }
-                }
-                if (denVal == 0) return "mismatch: denominator is 0";
-                double calc = ((double) numVal / denVal) * (r.percent() ? 100.0 : 1.0);
-                if (compVal instanceof Number num && Math.abs(calc - num.doubleValue()) < 1e-4) {
-                    return "passed";
-                }
-                return "mismatch: compute=" + compVal + ", recount=" + calc;
-            }
-
-            List<Object> matching = new ArrayList<>();
-            for (Object r : list) {
-                if (query.cond() == null || com.jdogo.ai.compute.JDogoCompute.evalCond(query.cond(), r)) {
-                    matching.add(r);
-                }
-            }
-
-            if (query.agg() instanceof com.jdogo.ai.compute.JDogoCompute.Agg a) {
-                String aggName = a.name();
-                if ("count".equals(aggName)) {
-                    int recount = matching.size();
-                    if (compVal instanceof Number num && Math.abs(recount - num.doubleValue()) < 1e-4) {
-                        return "passed";
-                    }
-                    return "mismatch: compute=" + compVal + ", recount=" + recount;
-                }
-
-                if ("count_distinct".equals(aggName)) {
-                    List<String> path = a.path();
-                    Set<Object> unique = new HashSet<>();
-                    for (Object r : matching) {
-                        for (Object v : com.jdogo.ai.compute.JDogoCompute.collectAggregateValues(r, path, query.cond())) {
-                            if (v != null) {
-                                if (v instanceof Number num && num.doubleValue() == Math.rint(num.doubleValue())) {
-                                    v = Long.valueOf(num.longValue());
-                                }
-                                unique.add(Map.entry(v.getClass().getName(), v));
-                            }
-                        }
-                    }
-                    int recount = unique.size();
-                    if (compVal instanceof Number num && Math.abs(recount - num.doubleValue()) < 1e-4) {
-                        return "passed";
-                    }
-                    return "mismatch: compute=" + compVal + ", recount=" + recount;
-                }
-
-                if (List.of("sum", "avg", "min", "max", "median").contains(aggName)) {
-                    List<String> path = a.path();
-                    List<Double> vals = new ArrayList<>();
-                    for (Object r : matching) {
-                        for (Object v : com.jdogo.ai.compute.JDogoCompute.collectAggregateValues(r, path, query.cond())) {
-                            if (v instanceof Number num && !(v instanceof Boolean)) {
-                                vals.add(num.doubleValue());
-                            }
-                        }
-                    }
-                    Double recount = null;
-                    if (vals.isEmpty()) {
-                        recount = "sum".equals(aggName) ? 0.0 : null;
-                    } else if ("sum".equals(aggName)) {
-                        double s = 0;
-                        for (double d : vals) s += d;
-                        recount = s;
-                    } else if ("avg".equals(aggName)) {
-                        double s = 0;
-                        for (double d : vals) s += d;
-                        recount = s / vals.size();
-                    } else if ("min".equals(aggName)) {
-                        recount = Collections.min(vals);
-                    } else if ("max".equals(aggName)) {
-                        recount = Collections.max(vals);
-                    } else if ("median".equals(aggName)) {
-                        Collections.sort(vals);
-                        int m = vals.size() / 2;
-                        recount = (vals.size() % 2 == 1) ? vals.get(m) : (vals.get(m - 1) + vals.get(m)) / 2.0;
-                    }
-                    if (compVal == null && recount == null) return "passed";
-                    if (compVal instanceof Number num && recount != null) {
-                        if (Math.abs(num.doubleValue() - recount) < 1e-4) return "passed";
-                        return "mismatch: compute=" + compVal + ", recount=" + recount;
-                    }
-                    if (Objects.equals(compVal, recount)) return "passed";
-                    return "mismatch: compute=" + compVal + ", recount=" + recount;
-                }
-            }
-
-            if (query.agg() instanceof com.jdogo.ai.compute.JDogoCompute.GroupBy) {
-                return "passed";
-            }
-            return "passed";
-        } catch (Exception e) {
-            return "check error: " + (e.getMessage() != null ? e.getMessage() : e.toString());
-        }
+        return com.jdogo.ai.compute.JDogoCompute.verifyResult(expr, data, compVal);
     }
 
     @FunctionalInterface
@@ -1058,7 +942,7 @@ public final class JDogoAI {
             if (!allowGroupBy && isGroupByQuery(expr)) {
                 fallbackReason = "group_by_disabled";
             } else {
-                com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = runCompute(expr, data);
+                com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data, true);
                 if (compRes.ok()) {
                     String check = verifyComputeResult(expr, data, compRes.value());
                     return new AskResult(
