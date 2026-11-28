@@ -108,4 +108,12 @@ class CrossLanguageBindingTest {
         UUID u = UUID.randomUUID();
         assertThat(mapper.decode(mapper.encode(new Id(u)), Id.class)).isEqualTo(new Id(u));
     }
+
+    @Test
+    void bytesAreWrittenAsBase64Strings() {
+        record Blob(byte[] data) {}
+        String text = com.jdogo.core.doc.DocCodec.encode(com.jdogo.core.doc.DocBinder.toTree(new Blob(new byte[] {(byte) 0xFB, (byte) 0xFF, 0x01})));
+        assertThat(text).isEqualTo("{data:-_8B}");
+        assertThat(com.jdogo.core.doc.DocCodec.decode(text)).isEqualTo(Map.of("data", "-_8B"));
+    }
 }

@@ -47,9 +47,17 @@ public final class DocEscaper {
         return false;
     }
 
+    /** Leading or trailing space or tab: readers ignore whitespace around unquoted text, as JSON does. */
+    public static boolean edgeSpace(String s) {
+        int n = s.length();
+        if (n == 0) return false;
+        char a = s.charAt(0), b = s.charAt(n - 1);
+        return a == ' ' || a == '\t' || b == ' ' || b == '\t';
+    }
+
     public static boolean needsQuoteRaw(String s, boolean inWrap, boolean prefix) {
         int n = s.length();
-        if (n == 0) return true;
+        if (n == 0 || edgeSpace(s)) return true;
         for (int i = 0; i < n; i++) {
             char ch = s.charAt(i);
             if (unsafeChar(ch, inWrap) || (prefix && (ch == '+' || ch == '$' || ch == '^'))) return true;
@@ -59,7 +67,7 @@ public final class DocEscaper {
 
     public static boolean needsQuoteValue(String s, boolean inWrap, boolean top) {
         int n = s.length();
-        if (n == 0) return true;
+        if (n == 0 || edgeSpace(s)) return true;
         if (top && s.charAt(0) == '@') return true;
         for (int i = 0; i < n; i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
         if (n == 1) {
@@ -115,7 +123,7 @@ public final class DocEscaper {
 
     public static void writeKey(StringBuilder sb, String k) {
         int n = k.length();
-        if (n == 0) {
+        if (n == 0 || edgeSpace(k)) {
             quote(sb, k);
             return;
         }
@@ -187,7 +195,7 @@ public final class DocEscaper {
             }
             appendTrimmed(sb, bd.toString());
         } else if (n instanceof Float fl) {
-            if (fl.isNaN() || fl.isInfinite()) { quote(sb, "null"); return; }
+            if (fl.isNaN() || fl.isInfinite()) { sb.append("null"); return; }
             float f = fl;
             if (f == Math.rint(f) && Math.abs(f) < 1e7f) {
                 sb.append((long) f);
@@ -196,7 +204,7 @@ public final class DocEscaper {
             appendTrimmed(sb, Float.toString(f));
         } else {
             double d = n.doubleValue();
-            if (Double.isNaN(d) || Double.isInfinite(d)) { quote(sb, "null"); return; }
+            if (Double.isNaN(d) || Double.isInfinite(d)) { sb.append("null"); return; }
             if (d == Math.rint(d) && Math.abs(d) < 1e15) {
                 sb.append((long) d);
                 return;
@@ -227,13 +235,13 @@ public final class DocEscaper {
             }
             s = bd.toString();
         } else if (n instanceof Float fl) {
-            if (fl.isNaN() || fl.isInfinite()) return null;
+            if (fl.isNaN() || fl.isInfinite()) return "null";
             float f = fl;
             if (f == Math.rint(f) && Math.abs(f) < 1e7f) return Long.toString((long) f);
             s = Float.toString(f);
         } else {
             double d = n.doubleValue();
-            if (Double.isNaN(d) || Double.isInfinite(d)) return null;
+            if (Double.isNaN(d) || Double.isInfinite(d)) return "null";
             if (d == Math.rint(d) && Math.abs(d) < 1e15) return Long.toString((long) d);
             s = Double.toString(d);
         }
