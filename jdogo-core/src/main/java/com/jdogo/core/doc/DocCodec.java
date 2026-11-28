@@ -2031,6 +2031,8 @@ public final class DocCodec {
         if (v instanceof Integer i) { sb.append(i.intValue()); return; }
         if (v instanceof Long l) { sb.append(l.longValue()); return; }
         if (v instanceof Double d) {
+            // NaN and Infinity are not JSON numbers: written as null, as JSON.stringify and pandas do
+            if (d.isNaN() || d.isInfinite()) { sb.append("null"); return; }
             sb.append(d.toString());
             return;
         }
@@ -2048,7 +2050,8 @@ public final class DocCodec {
             for (int i = 0; i < arr.length; i++) {
                 if (i > 0) sb.append(',');
                 double d = arr[i];
-                sb.append(d);
+                if (Double.isNaN(d) || Double.isInfinite(d)) sb.append("null");
+                else sb.append(d);
             }
             sb.append(']');
             return;
@@ -2179,6 +2182,34 @@ public final class DocCodec {
         }
     }
 
+    /** Whitespace between tokens means nothing, as in JSON: spaces and tabs, and line breaks inside brackets. */
+    private static void skipWs(Cursor c, boolean newlines) {
+        String s = c.s;
+        int n = s.length(), p = c.p;
+        // Fast exit: whitespace is at most ' ', so the usual next character ends this in one comparison
+        if (p >= n || s.charAt(p) > ' ') return;
+        while (p < n) {
+            char ch = s.charAt(p);
+            if (ch == ' ' || ch == '\t' || (newlines && (ch == '\n' || ch == '\r'))) p++;
+            else break;
+        }
+        c.p = p;
+    }
+
+    private static int trimEnd(String s, int st, int end) {
+        if (end == st || s.charAt(end - 1) > ' ') return end;
+        while (end > st && (s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '\t')) end--;
+        return end;
+    }
+
+    private static boolean firstNonSpaceIsAt(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') return ch == '@';
+        }
+        return false;
+    }
+
     /** Decode with the default limits every SDK and the spec use: depth 64, 100,000 items per collection. */
     public static Object decode(String text) {
         return decode(text, com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH, com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE);
@@ -2190,8 +2221,8 @@ public final class DocCodec {
         String s = end == text.length() ? text : text.substring(0, end);
         if (s.isEmpty()) return null;
         Cursor c = new Cursor(s, maxDepth, maxCollection);
-        if (s.charAt(0) != '@') {
-            Object v = parseValue(c, false);
+        if (!firstNonSpaceIsAt(s)) {
+            Object v = parseValue(c, false, true);
             if (v == ABSENT) throw c.err("empty value");
             if (!c.eof()) throw c.err("unexpected trailing data");
             return v;
@@ -2205,7 +2236,7 @@ public final class DocCodec {
                 if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
                 List<Object> row = new ArrayList<>();
                 while (true) {
-                    Object v = parseValue(c, false);
+                    Object v = parseValue(c, false, false);
                     if (v == ABSENT) throw c.err("empty matrix cell");
                     row.add(v);
                     if (!c.eof() && c.peek() == ',') { c.p++; continue; }
@@ -2304,8 +2335,8 @@ public final class DocCodec {
             return;
         }
         Cursor c = new Cursor(s, com.jdogo.api.JDogoConfig.DEFAULT_MAX_DEPTH, com.jdogo.api.JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE);
-        if (s.charAt(0) != '@') {
-            Object v = parseValue(c, false);
+        if (!firstNonSpaceIsAt(s)) {
+            Object v = parseValue(c, false, true);
             visitor.onScalarOrTree(v == ABSENT ? null : v);
             visitor.onDocumentEnd();
             return;
@@ -2470,11 +2501,7 @@ public final class DocCodec {
                     if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
                 }
                 default -> {
-                    if (c.started) {
-                        if (c.p < c.s.length() && c.s.charAt(c.p) == ',') c.p++;
-                        else throw c.err("expected ','");
-                    }
-                    c.started = true;
+                    sepIn(c);
                     Object v = parseLeaf(c, f, inWrap);
                     if (v != ABSENT) {
                         values[i] = v;
@@ -2483,6 +2510,7 @@ public final class DocCodec {
                 }
             }
         }
+        if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, false);
         return largeMask != null ? new SchemaRowMap(schema, values, largeMask) : new SchemaRowMap(schema, values, presentMask);
     }
 
@@ -2502,15 +2530,18 @@ public final class DocCodec {
 
     private static Field parseSpec(Cursor c) {
         String name;
+        skipWs(c, false);
         if (!c.eof() && c.peek() == '"') {
             name = readQuoted(c);
+            skipWs(c, false);
         } else {
             int st = c.p;
             while (!c.eof() && "{[?=@+^$,}\n".indexOf(c.peek()) < 0) c.p++;
+            int end = trimEnd(c.s, st, c.p);
             // An empty name is written quoted (""); a bare one is a broken header ("@", "@{}", "@a{}", "@,b"),
             // rejected as the Python and TypeScript decoders reject it.
-            if (c.p == st) throw c.err("expected a field name");
-            name = DocCursor.internSub(c.s, st, c.p);
+            if (end == st) throw c.err("expected a field name");
+            name = DocCursor.internSub(c.s, st, end);
         }
         Field f = new Field(name);
         if (c.eof()) return f;
@@ -2541,7 +2572,7 @@ public final class DocCodec {
             }
             case '=' -> {
                 c.p++;
-                Object v = parseValue(c, false);
+                Object v = parseValue(c, false, false);
                 if (v == ABSENT) throw c.err("empty constant");
                 f.kind = CONST;
                 f.constVal = v;
@@ -2567,7 +2598,7 @@ public final class DocCodec {
                         } else {
                             int st = c.p;
                             while (!c.eof() && "+,}\n;$".indexOf(c.peek()) < 0) c.p++;
-                            f.prefix = c.s.substring(st, c.p);
+                            f.prefix = c.s.substring(st, trimEnd(c.s, st, c.p));
                         }
                     } else if (mod == '$') {
                         c.p++;
@@ -2577,7 +2608,7 @@ public final class DocCodec {
                         } else {
                             int st = c.p;
                             while (!c.eof() && "+,}\n;^".indexOf(c.peek()) < 0) c.p++;
-                            f.suffix = c.s.substring(st, c.p);
+                            f.suffix = c.s.substring(st, trimEnd(c.s, st, c.p));
                         }
                     } else if (mod == '+') {
                         c.p++;
@@ -2599,9 +2630,23 @@ public final class DocCodec {
     public static final boolean[] STOP_NORMAL = DocEscaper.STOP_NORMAL;
     public static final boolean[] STOP_WRAP = DocEscaper.STOP_WRAP;
 
+    /** The ',' before every cell after the first, with the spaces and tabs around it (local variables only: this runs per cell). */
     private static void sepIn(Cursor c) {
-        if (c.started) c.expect(',');
+        String s = c.s;
+        int p = c.p, n = s.length();
+        char ch;
+        if (c.started) {
+            while (p < n && ((ch = s.charAt(p)) == ' ' || ch == '\t')) p++;
+            if (p < n && s.charAt(p) == ',') {
+                p++;
+            } else {
+                c.p = p;
+                c.expect(','); // throws the usual "expected ','" error
+            }
+        }
         c.started = true;
+        while (p < n && ((ch = s.charAt(p)) == ' ' || ch == '\t')) p++;
+        c.p = p;
     }
 
     private static boolean atStop(Cursor c, boolean inWrap) {
@@ -2690,6 +2735,7 @@ public final class DocCodec {
                 }
             }
         }
+        if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, false);
     }
 
     private static Object parseLeaf(Cursor c, Field f, boolean inWrap) {
@@ -2739,8 +2785,9 @@ public final class DocCodec {
             default -> {
                 if (atStop(c, inWrap)) return ABSENT;
                 if (!inWrap && c.peek() == '^') {
-                    int p = c.p;
-                    if (p + 1 >= c.s.length() || (c.s.charAt(p + 1) < 128 && STOP_NORMAL[c.s.charAt(p + 1)])) {
+                    int q = c.p + 1;
+                    while (q < c.s.length() && (c.s.charAt(q) == ' ' || c.s.charAt(q) == '\t')) q++;
+                    if (q >= c.s.length() || (c.s.charAt(q) < 128 && STOP_NORMAL[c.s.charAt(q)])) {
                         c.p++;
                         return f.prevVal;
                     }
@@ -2795,10 +2842,35 @@ public final class DocCodec {
         boolean[] stop = inWrap ? STOP_WRAP : STOP_NORMAL;
         int p = DocCursor.scanToStop(c.s, st, c.s.length(), stop);
         c.p = p;
-        return DocCursor.internSub(c.s, st, p);
+        return DocCursor.internSub(c.s, st, trimEnd(c.s, st, p));
     }
 
     private static Object parseValue(Cursor c, boolean inWrap) {
+        // Table cells: sepIn has already skipped the spaces before the cell
+        Object v = parseValueRaw(c, inWrap);
+        if (v != ABSENT && c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, false);
+        return v;
+    }
+
+    /** A bare token read the slow way: literals, numbers, otherwise the text itself. */
+    private static Object classifyToken(String tok) {
+        switch (tok) {
+            case "~", "null" -> { return null; }
+            case "true" -> { return Boolean.TRUE; }
+            case "false" -> { return Boolean.FALSE; }
+            default -> { return looksNumeric(tok) ? parseNumber(tok) : tok; }
+        }
+    }
+
+    /** One value, with the whitespace around it skipped (line breaks too when {@code newlines}, inside brackets). */
+    private static Object parseValue(Cursor c, boolean inWrap, boolean newlines) {
+        if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, newlines);
+        Object v = parseValueRaw(c, inWrap);
+        if (v != ABSENT && c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, newlines);
+        return v;
+    }
+
+    private static Object parseValueRaw(Cursor c, boolean inWrap) {
         if (atStop(c, inWrap)) return ABSENT;
         char ch = c.peek();
         if (ch == '"') return readQuoted(c);
@@ -2806,17 +2878,24 @@ public final class DocCodec {
             c.p++;
             c.enter();
             List<Object> list = new ArrayList<>();
+            if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
             if (!c.eof() && c.peek() == ']') {
                 c.p++;
             } else {
                 while (true) {
                     if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
-                    Object v = parseValue(c, inWrap);
+                    Object v = parseValueRaw(c, inWrap); // whitespace before it is already skipped
                     if (v == ABSENT) throw c.err("empty array element");
                     list.add(v);
+                    if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
                     // ',' is what this codec writes; ';' is accepted too, because the Python and
                     // TypeScript SDKs wrote inline list items with ';' before they were aligned.
-                    if (!c.eof() && (c.peek() == ',' || c.peek() == ';')) { c.p++; continue; }
+                    if (!c.eof() && (c.peek() == ',' || c.peek() == ';')) {
+                        c.p++;
+                        if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
+                        if (!c.eof() && c.peek() == ']') throw c.err("empty array element");
+                        continue;
+                    }
                     c.expect(']');
                     break;
                 }
@@ -2828,6 +2907,7 @@ public final class DocCodec {
             c.p++;
             c.enter();
             Map<String, Object> map = new LinkedHashMap<>();
+            if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
             if (!c.eof() && c.peek() == '}') {
                 c.p++;
             } else {
@@ -2835,17 +2915,23 @@ public final class DocCodec {
                     String key;
                     if (!c.eof() && c.peek() == '"') {
                         key = readQuoted(c);
+                        if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
                     } else {
                         int st = c.p;
                         while (!c.eof() && c.peek() != ':') c.p++;
-                        key = DocCursor.internSub(c.s, st, c.p);
+                        int end = c.p;
+                        while (end > st && Character.isWhitespace(c.s.charAt(end - 1))) end--;
+                        key = DocCursor.internSub(c.s, st, end);
                     }
                     c.expect(':');
-                    Object v = parseValue(c, inWrap);
+                    if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
+                    Object v = parseValueRaw(c, inWrap);
                     if (v == ABSENT) throw c.err("empty object value");
                     map.put(key, v);
+                    if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
                     if (!c.eof() && c.peek() == ',') {
                         c.p++;
+                        if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, true);
                         // "{a:1,}" and "{a:x,}b:1}": a trailing comma, rejected as in Python and TypeScript
                         // (an unquoted key never starts with '}': writers quote such keys).
                         if (!c.eof() && c.peek() == '}') throw c.err("trailing comma in object");
@@ -2899,6 +2985,10 @@ public final class DocCodec {
         c.p = p;
         int tokLen = p - st;
         if (tokLen == 0) return ABSENT;
+        if (s.charAt(p - 1) <= ' ') { // "1 " is the number 1, as in JSON (checked inline: this runs per token)
+            int tEnd = trimEnd(s, st, p);
+            if (tEnd != p) return classifyToken(DocCursor.internSub(s, st, tEnd));
+        }
 
         if (allDigits && p > digitStart) {
             long finalVal = isNeg ? -intVal : intVal;
@@ -2946,7 +3036,11 @@ public final class DocCodec {
         }
         BigDecimal bd = new BigDecimal(tok);
         double d = bd.doubleValue();
-        if (!Double.isInfinite(d) && !Double.isNaN(d) && new BigDecimal(Double.toString(d)).compareTo(bd) == 0) return d;
+        if (Double.isInfinite(d)) {
+            // Same as the Python and TypeScript readers: a number no double can hold is an error, not BigDecimal
+            throw new IllegalArgumentException("number out of range: " + (tok.length() > 40 ? tok.substring(0, 40) : tok));
+        }
+        if (!Double.isNaN(d) && new BigDecimal(Double.toString(d)).compareTo(bd) == 0) return d;
         return bd;
     }
 

@@ -132,7 +132,7 @@ class JDogoStreamReaderTest {
     /** Spaces at either end of a line are data (a key " ", a value " X"); found by scripts/fuzz_codecs.py tables. */
     @org.junit.jupiter.api.Test
     void keepsSpacesAtLineEdgesAndMatchesTheDocumentDecoder() throws Exception {
-        String[] docs = {"@ \nA\nA0000", "@a,id= \n1\n2", "@v\n X\nY \n\" \""};
+        String[] docs = {"@\" \"\nA\nA0000", "@a,id=\" \"\n1\n2", "@v\n X\nY \n\" \"", "@a, b\n 1 , x y \n2,[ p , q ]"};
         for (String doc : docs) {
             java.util.List<Object> rows = new java.util.ArrayList<>();
             try (JDogoStreamReader r = new JDogoStreamReader(new java.io.StringReader(doc))) {
