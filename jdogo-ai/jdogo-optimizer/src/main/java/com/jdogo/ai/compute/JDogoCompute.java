@@ -41,12 +41,22 @@ public final class JDogoCompute {
         return NEED_ROWS_RE.matcher(text).find();
     }
 
-    public record ComputeResult(boolean ok, Object value, String error) {
+    public record ComputeResult(
+            boolean ok,
+            Object value,
+            String error,
+            int matchedRows,
+            List<Object> rowRefs,
+            boolean rowRefsCapped
+    ) {
         public static ComputeResult success(Object val) {
-            return new ComputeResult(true, val, null);
+            return new ComputeResult(true, val, null, 0, List.of(), false);
+        }
+        public static ComputeResult success(Object val, int matchedRows, List<Object> rowRefs, boolean rowRefsCapped) {
+            return new ComputeResult(true, val, null, matchedRows, rowRefs, rowRefsCapped);
         }
         public static ComputeResult failure(String err) {
-            return new ComputeResult(false, null, err);
+            return new ComputeResult(false, null, err, 0, List.of(), false);
         }
     }
 
@@ -793,7 +803,7 @@ public final class JDogoCompute {
         return true;
     }
 
-    private static boolean evalCond(Cond cond, Object row) {
+    public static boolean evalCond(Cond cond, Object row) {
         if (cond instanceof Or orCond) {
             return evalCond(orCond.left, row) || evalCond(orCond.right, row);
         }
@@ -875,7 +885,7 @@ public final class JDogoCompute {
         throw new EvalException("Unknown condition node");
     }
 
-    private static List<Object> collectAggregateValues(Object row, List<String> aggPath, Cond cond) {
+    public static List<Object> collectAggregateValues(Object row, List<String> aggPath, Cond cond) {
         String topKey = aggPath.get(0);
         if (row instanceof Map<?, ?> map && map.get(topKey) instanceof List<?> items) {
             List<String> subPath = aggPath.subList(1, aggPath.size());
@@ -943,7 +953,7 @@ public final class JDogoCompute {
         }
         if (d.doubleValue() == 0) return ComputeResult.failure(r.name() + ": the denominator is 0");
         double value = n.doubleValue() / d.doubleValue();
-        return ComputeResult.success(r.percent() ? value * 100 : value);
+        return ComputeResult.success(r.percent() ? value * 100 : value, num.matchedRows(), num.rowRefs(), num.rowRefsCapped());
     }
 
     private static ComputeResult evaluate(Query query, List<?> rows) {
@@ -959,11 +969,11 @@ public final class JDogoCompute {
             }
 
             if (rows.isEmpty()) {
-                if (Set.of("count", "count_distinct", "sum").contains(aggName)) return ComputeResult.success(0.0);
-                if (Set.of("avg", "min", "max", "median").contains(aggName)) return ComputeResult.success(null);
+                if (Set.of("count", "count_distinct", "sum").contains(aggName)) return ComputeResult.success(0.0, 0, List.of(), false);
+                if (Set.of("avg", "min", "max", "median").contains(aggName)) return ComputeResult.success(null, 0, List.of(), false);
                 if (query.agg instanceof GroupBy g) {
                     boolean many = g.rankAll() || g.having() != null || (g.limit() != null && g.limit() > 1);
-                    return ComputeResult.success(many ? new ArrayList<>() : null);
+                    return ComputeResult.success(many ? new ArrayList<>() : null, 0, List.of(), false);
                 }
             }
 
@@ -979,15 +989,27 @@ public final class JDogoCompute {
                 validatePath(p, rows);
             }
 
+            String idCol = com.jdogo.ai.JDogoAI.findIdColumn(rows, null);
             List<Object> matchingRows = new ArrayList<>();
-            for (Object r : rows) {
+            List<Object> matchingRefs = new ArrayList<>();
+            for (int i = 0; i < rows.size(); i++) {
+                Object r = rows.get(i);
                 if (query.cond == null || evalCond(query.cond, r)) {
                     matchingRows.add(r);
+                    if (idCol != null && r instanceof Map<?, ?> m && m.containsKey(idCol)) {
+                        matchingRefs.add(m.get(idCol));
+                    } else {
+                        matchingRefs.add(i);
+                    }
                 }
             }
 
+            int matchedRows = matchingRows.size();
+            List<Object> rowRefs = matchedRows > 1000 ? matchingRefs.subList(0, 1000) : matchingRefs;
+            boolean rowRefsCapped = matchedRows > 1000;
+
             if ("count".equals(aggName)) {
-                return ComputeResult.success((double) matchingRows.size());
+                return ComputeResult.success((double) matchedRows, matchedRows, rowRefs, rowRefsCapped);
             }
 
             if ("count_distinct".equals(aggName)) {
@@ -1008,7 +1030,7 @@ public final class JDogoCompute {
                         }
                     }
                 }
-                return ComputeResult.success((double) uniqueVals.size());
+                return ComputeResult.success((double) uniqueVals.size(), matchedRows, rowRefs, rowRefsCapped);
             }
 
             if (query.agg instanceof GroupBy g) {
@@ -1023,7 +1045,7 @@ public final class JDogoCompute {
                 }
 
                 if (groups.isEmpty()) {
-                    return ComputeResult.success(null);
+                    return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
                 }
 
                 String subAggName = g.agg().name();
@@ -1077,14 +1099,14 @@ public final class JDogoCompute {
                     for (GroupScore gs : groupScores) {
                         if (compareValues(gs.score(), (String) g.having()[0], g.having()[1])) keys.add(gs.key());
                     }
-                    return ComputeResult.success(keys);
+                    return ComputeResult.success(keys, matchedRows, rowRefs, rowRefsCapped);
                 }
                 if (g.rankAll()) {
                     List<GroupScore> ordered = new ArrayList<>(groupScores);
                     ordered.sort(Comparator.comparingDouble((GroupScore x) -> -x.score()).thenComparingInt(GroupScore::idx));
                     List<Object> keys = new ArrayList<>();
                     for (GroupScore gs : ordered) keys.add(gs.key());
-                    return ComputeResult.success(keys);
+                    return ComputeResult.success(keys, matchedRows, rowRefs, rowRefsCapped);
                 }
                 if (g.limit() != null && g.limit() > 1) {
                     double sign = "top".equalsIgnoreCase(g.order()) ? -1 : 1;
@@ -1104,11 +1126,11 @@ public final class JDogoCompute {
                     }
                     List<Object> keys = new ArrayList<>();
                     for (int i = 0; i < Math.min(n, ordered.size()); i++) keys.add(ordered.get(i).key());
-                    return ComputeResult.success(keys);
+                    return ComputeResult.success(keys, matchedRows, rowRefs, rowRefsCapped);
                 }
 
                 if (groupScores.isEmpty()) {
-                    return ComputeResult.success(null);
+                    return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
                 }
 
                 boolean isTop = "top".equalsIgnoreCase(g.order());
@@ -1135,7 +1157,7 @@ public final class JDogoCompute {
                     return ComputeResult.failure("Tie between groups: " + sb);
                 }
 
-                return ComputeResult.success(groupScores.get(0).key());
+                return ComputeResult.success(groupScores.get(0).key(), matchedRows, rowRefs, rowRefsCapped);
             }
 
             List<String> aggPath = ((Agg) query.agg).path();
@@ -1159,32 +1181,32 @@ public final class JDogoCompute {
             if ("sum".equals(aggName)) {
                 double sum = 0.0;
                 for (double d : values) sum += d;
-                return ComputeResult.success(sum);
+                return ComputeResult.success(sum, matchedRows, rowRefs, rowRefsCapped);
             }
             if ("avg".equals(aggName)) {
-                if (values.isEmpty()) return ComputeResult.success(null);
+                if (values.isEmpty()) return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
                 double sum = 0.0;
                 for (double d : values) sum += d;
-                return ComputeResult.success(sum / values.size());
+                return ComputeResult.success(sum / values.size(), matchedRows, rowRefs, rowRefsCapped);
             }
             if ("min".equals(aggName)) {
-                if (values.isEmpty()) return ComputeResult.success(null);
+                if (values.isEmpty()) return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
                 double min = values.get(0);
                 for (double d : values) if (d < min) min = d;
-                return ComputeResult.success(min);
+                return ComputeResult.success(min, matchedRows, rowRefs, rowRefsCapped);
             }
             if ("max".equals(aggName)) {
-                if (values.isEmpty()) return ComputeResult.success(null);
+                if (values.isEmpty()) return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
                 double max = values.get(0);
                 for (double d : values) if (d > max) max = d;
-                return ComputeResult.success(max);
+                return ComputeResult.success(max, matchedRows, rowRefs, rowRefsCapped);
             }
             if ("median".equals(aggName)) {
-                if (values.isEmpty()) return ComputeResult.success(null);
+                if (values.isEmpty()) return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
                 List<Double> ordered = new ArrayList<>(values);
                 Collections.sort(ordered);
                 int mid = ordered.size() / 2;
-                return ComputeResult.success(ordered.size() % 2 == 1 ? ordered.get(mid) : (ordered.get(mid - 1) + ordered.get(mid)) / 2);
+                return ComputeResult.success(ordered.size() % 2 == 1 ? ordered.get(mid) : (ordered.get(mid - 1) + ordered.get(mid)) / 2, matchedRows, rowRefs, rowRefsCapped);
             }
 
             return ComputeResult.failure("Unknown aggregate: " + aggName);
