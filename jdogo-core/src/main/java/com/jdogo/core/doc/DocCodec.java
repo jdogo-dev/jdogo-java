@@ -2216,10 +2216,11 @@ public final class DocCodec {
     }
 
     public static Object decode(String text, int maxDepth, int maxCollection) {
+        if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1); // a byte-order mark is not part of the document
         int end = text.length();
         while (end > 0 && (text.charAt(end - 1) == '\n' || text.charAt(end - 1) == '\r')) end--;
         String s = end == text.length() ? text : text.substring(0, end);
-        if (s.isEmpty()) return null;
+        if (s.isBlank()) return null; // empty or whitespace only reads as nothing
         Cursor c = new Cursor(s, maxDepth, maxCollection);
         if (!firstNonSpaceIsAt(s)) {
             Object v = parseValue(c, false, true);
@@ -2308,6 +2309,7 @@ public final class DocCodec {
         while (!c.eof()) {
             c.expect('\n');
             if (out.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+            skipWs(c, false);
             String key = readRaw(c, false);
             c.started = true;
             out.put(key, parseFieldsToMap(c, fArray, schema, false));
@@ -2850,6 +2852,25 @@ public final class DocCodec {
         Object v = parseValueRaw(c, inWrap);
         if (v != ABSENT && c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, false);
         return v;
+    }
+
+    private static final java.util.regex.Pattern V1_OBJECT = java.util.regex.Pattern.compile("\\{[^{}:\"]*=");
+
+    /**
+     * Whether text carries a marker only the 1.x format writes: a '@' header with '|'-separated rows, a
+     * {key=value} object, or the special headers '@', '@empty[]' and '@nulls[n]'. Readers fall back to the
+     * 1.x reader only for such text, so malformed input is an error rather than invented values.
+     */
+    public static boolean looksV1(String text) {
+        int i = 0, n = text.length();
+        while (i < n && (text.charAt(i) == '\uFEFF' || text.charAt(i) <= ' ')) i++;
+        if (i >= n || text.charAt(i) != '@') return false;
+        int nl = text.indexOf('\n', i);
+        String first = (nl < 0 ? text.substring(i) : text.substring(i, nl)).stripTrailing();
+        if (first.equals("@") || first.startsWith("@empty[]") || first.startsWith("@nulls[")) return true;
+        if (nl < 0) return false;
+        String rest = text.substring(nl + 1);
+        return rest.indexOf('|') >= 0 || V1_OBJECT.matcher(rest).find();
     }
 
     /** A bare token read the slow way: literals, numbers, otherwise the text itself. */

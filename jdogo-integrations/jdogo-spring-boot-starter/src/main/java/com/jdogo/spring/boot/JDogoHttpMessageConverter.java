@@ -107,7 +107,7 @@ public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConvert
         try {
             tree = DocCodec.decode(text, limits.getMaxDepth(), limits.getMaxCollectionSize());
         } catch (IllegalArgumentException e) {
-            if (String.valueOf(e.getMessage()).startsWith("Maximum")) {
+            if (String.valueOf(e.getMessage()).startsWith("Maximum") || !DocCodec.looksV1(text)) {
                 throw new HttpMessageNotReadableException("Invalid JDogo body: " + e.getMessage(), e, inputMessage);
             }
             // Not a 2.x document: a 1.x body from an older client, which the mapper still reads
