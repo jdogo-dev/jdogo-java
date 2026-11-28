@@ -111,7 +111,7 @@ public final class ByteDocCodec {
      */
     public static Object decode(byte[] bytes) {
         if (bytes == null || bytes.length == 0) return null;
-        String text = new String(bytes, StandardCharsets.UTF_8);
+        String text = Utf8.decode(bytes);
         return DocCodec.decode(text);
     }
 
@@ -120,7 +120,7 @@ public final class ByteDocCodec {
      */
     public static void parse(InputStream in, JDogoVisitor visitor) throws IOException {
         if (in == null || visitor == null) return;
-        java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
+        java.io.BufferedReader reader = new java.io.BufferedReader(Utf8.reader(in));
         String firstLine = reader.readLine();
         if (firstLine == null) {
             visitor.onDocumentStart();

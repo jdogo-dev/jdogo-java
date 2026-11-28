@@ -94,7 +94,12 @@ public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConvert
     }
 
     private Object readTree(InputStream body, JavaType target, HttpInputMessage inputMessage) throws IOException {
-        String text = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+        String text;
+        try {
+            text = com.jdogo.core.doc.Utf8.decode(body.readAllBytes());
+        } catch (IllegalArgumentException e) {
+            throw new HttpMessageNotReadableException("Invalid JDogo body: " + e.getMessage(), e, inputMessage);
+        }
         if (text.startsWith(TYPED_MARKER)) {
             text = text.substring(TYPED_MARKER.length());
         }

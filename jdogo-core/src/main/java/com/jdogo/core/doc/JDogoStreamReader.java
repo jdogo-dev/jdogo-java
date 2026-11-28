@@ -31,7 +31,7 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
     }
 
     public JDogoStreamReader(InputStream in) {
-        this(new InputStreamReader(in, StandardCharsets.UTF_8), 64, 100_000);
+        this(Utf8.reader(in), 64, 100_000);
     }
 
     public JDogoStreamReader(Reader reader, int maxDepth, int maxCollection) {

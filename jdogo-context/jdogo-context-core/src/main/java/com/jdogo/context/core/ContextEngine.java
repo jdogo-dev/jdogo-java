@@ -20,6 +20,9 @@ public class ContextEngine {
             throw new IllegalStateException("Delta base version mismatch! Expected base " +
                     baseSnapshot.getVersion() + " but delta specifies base " + delta.baseVersion());
         }
+        if (!delta.contextId().equals(baseSnapshot.getContextId()) || !delta.tenantId().equals(baseSnapshot.getTenantId())) {
+            throw new IllegalStateException("Delta is for another context: " + delta.tenantId() + "/" + delta.contextId());
+        }
 
         Map<String, Object> nextState = deepCopy(baseSnapshot.getState());
         for (DeltaMutation m : delta.mutations()) {
@@ -33,47 +36,29 @@ public class ContextEngine {
 
     @SuppressWarnings("unchecked")
     private void applyMutation(Map<String, Object> state, DeltaMutation m) {
-        String path = m.path();
-        if (!path.contains(".")) {
-            switch (m.type()) {
-                case SET, ADD -> state.put(path, m.value());
-                case REMOVE -> state.remove(path);
-            }
-            return;
-        }
-
-        String[] parts = path.split("\\.");
+        List<String> parts = ContextWire.splitPath(m.path());
         Map<String, Object> curr = state;
-        for (int i = 0; i < parts.length - 1; i++) {
-            Object child = curr.get(parts[i]);
-            if (!(child instanceof Map<?, ?>)) {
-                Map<String, Object> newMap = new LinkedHashMap<>();
-                curr.put(parts[i], newMap);
-                curr = newMap;
-            } else {
-                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) child);
-                curr.put(parts[i], copy);
-                curr = copy;
-            }
+        for (int i = 0; i < parts.size() - 1; i++) {
+            Object child = curr.get(parts.get(i));
+            Map<String, Object> next = child instanceof Map<?, ?> cm ? new LinkedHashMap<>((Map<String, Object>) cm) : new LinkedHashMap<>();
+            curr.put(parts.get(i), next);
+            curr = next;
         }
-        String leaf = parts[parts.length - 1];
+        String leaf = parts.get(parts.size() - 1);
         switch (m.type()) {
             case SET, ADD -> curr.put(leaf, m.value());
             case REMOVE -> curr.remove(leaf);
         }
     }
 
+    /** The value at a path such as {@code cart} or {@code user.address.city}; null when absent. */
     public Object resolveReference(ContextSnapshot snapshot, String referencePath) {
         if (snapshot == null || referencePath == null) return null;
         if (referencePath.startsWith("@use ")) {
             referencePath = referencePath.substring(5).trim();
         }
-        if (!referencePath.contains(".")) {
-            return snapshot.getState().get(referencePath);
-        }
-        String[] parts = referencePath.split("\\.");
         Object curr = snapshot.getState();
-        for (String part : parts) {
+        for (String part : ContextWire.splitPath(referencePath)) {
             if (curr instanceof Map<?, ?> m) {
                 curr = m.get(part);
             } else {

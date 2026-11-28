@@ -27,7 +27,7 @@ public final class ContextDiffEngine {
         // Check modified or added keys
         for (Map.Entry<String, Object> entry : newMap.entrySet()) {
             String key = entry.getKey();
-            String fullPath = prefix.isEmpty() ? key : prefix + "." + key;
+            String fullPath = ContextWire.childPath(prefix, key);
             Object newVal = entry.getValue();
 
             if (!oldMap.containsKey(key)) {
@@ -36,7 +36,7 @@ public final class ContextDiffEngine {
                 Object oldVal = oldMap.get(key);
                 if (oldVal instanceof Map<?, ?> oldSub && newVal instanceof Map<?, ?> newSub) {
                     computeDeepDiff(fullPath, (Map<String, Object>) oldSub, (Map<String, Object>) newSub, mutations);
-                } else if (!Objects.equals(oldVal, newVal)) {
+                } else if (!ContextWire.encodeValue(oldVal).equals(ContextWire.encodeValue(newVal))) {
                     mutations.add(DeltaMutation.set(fullPath, newVal));
                 }
             }
@@ -45,7 +45,7 @@ public final class ContextDiffEngine {
         // Check removed keys
         for (String oldKey : oldMap.keySet()) {
             if (!newMap.containsKey(oldKey)) {
-                String fullPath = prefix.isEmpty() ? oldKey : prefix + "." + oldKey;
+                String fullPath = ContextWire.childPath(prefix, oldKey);
                 mutations.add(DeltaMutation.remove(fullPath));
             }
         }

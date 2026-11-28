@@ -1,7 +1,10 @@
 package com.jdogo.context.core;
 
-import java.util.Objects;
-
+/**
+ * One change in a delta: {@code ~path=value} (set), {@code +path=value} (add) or {@code -path} (remove).
+ * The path is in its written form: simple names joined with {@code .}, other names quoted
+ * (see {@link ContextWire#splitPath(String)}). The value is a JDogo inline value.
+ */
 public record DeltaMutation(Type type, String path, Object value) {
 
     public enum Type {
@@ -24,27 +27,24 @@ public record DeltaMutation(Type type, String path, Object value) {
 
     public String toWireString() {
         return switch (type) {
-            case SET -> "~" + path + "=" + value;
-            case ADD -> "+" + path + "=" + value;
+            case SET -> "~" + path + "=" + ContextWire.encodeValue(value);
+            case ADD -> "+" + path + "=" + ContextWire.encodeValue(value);
             case REMOVE -> "-" + path;
         };
     }
 
     public static DeltaMutation fromWireString(String wire) {
-        wire = wire.trim();
-        if (wire.startsWith("~")) {
-            int eq = wire.indexOf('=');
-            if (eq != -1) {
-                return set(wire.substring(1, eq).trim(), wire.substring(eq + 1).trim());
-            }
-        } else if (wire.startsWith("+")) {
-            int eq = wire.indexOf('=');
-            if (eq != -1) {
-                return add(wire.substring(1, eq).trim(), wire.substring(eq + 1).trim());
-            }
-        } else if (wire.startsWith("-")) {
-            return remove(wire.substring(1).trim());
+        if (wire == null || wire.length() < 2) throw new IllegalArgumentException("Invalid delta line: " + wire);
+        char op = wire.charAt(0);
+        String rest = wire.substring(1);
+        if (op == '-') {
+            ContextWire.splitPath(rest);
+            return remove(rest);
         }
-        throw new IllegalArgumentException("Invalid delta mutation wire string: " + wire);
+        if (op != '~' && op != '+') throw new IllegalArgumentException("Invalid delta line: " + wire);
+        String[] kv = ContextWire.splitEntry(rest);
+        ContextWire.splitPath(kv[0]);
+        Object value = ContextWire.decodeValue(kv[1]);
+        return op == '~' ? set(kv[0], value) : add(kv[0], value);
     }
 }

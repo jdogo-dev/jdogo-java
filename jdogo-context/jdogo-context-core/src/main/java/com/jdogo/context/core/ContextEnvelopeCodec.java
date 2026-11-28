@@ -47,17 +47,23 @@ public final class ContextEnvelopeCodec {
     /**
      * Verifies that the envelope's declared digest matches the actual calculated digest of its payload.
      */
+    /**
+     * True when the payload matches its digest. Only SHA-256 and SHA-512 are accepted, whatever the
+     * envelope claims. This proves integrity, not who sent it: use {@link #verifySignature} for that.
+     */
     public static boolean verifyDigest(ContextEnvelope envelope) {
         if (envelope == null || envelope.getPayload() == null || envelope.getPayloadDigest() == null) {
             return false;
         }
-        String calculated = computeDigest(envelope.getPayload(), envelope.getDigestAlgorithm());
-        return calculated.equalsIgnoreCase(envelope.getPayloadDigest());
+        String alg = envelope.getDigestAlgorithm();
+        if (!"SHA-256".equalsIgnoreCase(alg) && !"SHA-512".equalsIgnoreCase(alg)) {
+            return false;
+        }
+        String calculated = computeDigest(envelope.getPayload(), alg.toUpperCase(java.util.Locale.ROOT));
+        return MessageDigest.isEqual(calculated.getBytes(StandardCharsets.US_ASCII),
+                envelope.getPayloadDigest().toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.US_ASCII));
     }
 
-    /**
-     * Computes an HMAC-SHA256 signature over the payload with a symmetric secret key.
-     */
     public static byte[] signHmacSha256(String data, byte[] secretKey) {
         Objects.requireNonNull(data, "data required");
         Objects.requireNonNull(secretKey, "secretKey required");
@@ -74,24 +80,39 @@ public final class ContextEnvelopeCodec {
      * Verifies the cryptographic signature of the envelope.
      * Checks payload digest integrity and HMAC signature if HMAC-SHA256 was used.
      */
+    /**
+     * True only when the envelope is signed with HMAC-SHA256 under {@code secretKey}, its digest matches,
+     * and its header names the same context, tenant and version as the payload. An unsigned envelope,
+     * an unknown algorithm or a malformed signature returns false: a receiver that holds a key must never
+     * accept an envelope whose signature line was removed.
+     */
     public static boolean verifySignature(ContextEnvelope envelope, byte[] secretKey) {
-        if (envelope == null || !verifyDigest(envelope)) {
+        Objects.requireNonNull(secretKey, "secretKey required; for integrity only, call verifyDigest");
+        if (envelope == null || !verifyDigest(envelope) || !headerMatchesPayload(envelope)) {
             return false;
         }
-        if (envelope.getSignatureBytes() == null) {
-            return true; // unsigned envelope with valid digest
+        if (envelope.getSignatureBytes() == null || !"HMAC-SHA256".equalsIgnoreCase(envelope.getSignatureAlgorithm())) {
+            return false;
         }
-        if ("HMAC-SHA256".equalsIgnoreCase(envelope.getSignatureAlgorithm()) && secretKey != null) {
-            byte[] expected = signHmacSha256(envelope.getPayload(), secretKey);
-            byte[] actual = Base64.getDecoder().decode(envelope.getSignatureBytes());
-            return MessageDigest.isEqual(expected, actual);
+        byte[] actual;
+        try {
+            actual = Base64.getDecoder().decode(envelope.getSignatureBytes());
+        } catch (IllegalArgumentException e) {
+            return false;
         }
-        return true;
+        byte[] expected = signHmacSha256(envelope.getPayload(), secretKey);
+        return MessageDigest.isEqual(expected, actual);
     }
 
-    /**
-     * Envelopes a ContextSnapshot with cryptographic digest and optional signature metadata.
-     */
+    private static boolean headerMatchesPayload(ContextEnvelope env) {
+        String first = env.getPayload().split("\n", 2)[0];
+        String version = first.startsWith("!JDOGO/2 @mode SNAPSHOT") || first.startsWith("!JDOGO/2 @mode DELTA")
+                ? ContextHeader.attr(first, "@version") : null;
+        return Objects.equals(env.getContextId(), ContextHeader.attr(first, "@context"))
+                && Objects.equals(env.getTenantId(), ContextHeader.attr(first, "@tenant"))
+                && version != null && version.equals(String.valueOf(env.getVersion()));
+    }
+
     public static String encode(ContextSnapshot snapshot, String issuerId, String signatureAlgorithm, byte[] signatureBytes) {
         Objects.requireNonNull(snapshot, "snapshot required");
         String payload = snapshot.toWireFormat();
