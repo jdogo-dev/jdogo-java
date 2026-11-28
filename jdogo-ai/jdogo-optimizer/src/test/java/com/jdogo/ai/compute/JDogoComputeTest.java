@@ -80,4 +80,40 @@ public class JDogoComputeTest {
         assertThat(card).contains("- dept (string): [\"Finance\", \"Legal\", \"Sales\"]");
         assertThat(card).contains("- active (boolean): [false, true]");
     }
+
+    @Test
+    public void testComputeLimits() {
+        // 1. Long expression (> 10,000 chars) rejected quickly
+        String longExpr = "count where " + String.join(" and ", java.util.Collections.nCopies(600, "active = true"));
+        assertThat(longExpr.length()).isGreaterThan(10000);
+        JDogoCompute.ComputeResult resLong = JDogoCompute.runCompute(longExpr, List.of(Map.of("active", true)));
+        assertThat(resLong.ok()).isFalse();
+        assertThat(resLong.error()).contains("Expression too long");
+
+        // 2. Deeply nested expression rejected quickly
+        String deepExpr = "count where " + "(".repeat(33) + "active = true" + ")".repeat(33);
+        JDogoCompute.ComputeResult resDeep = JDogoCompute.runCompute(deepExpr, List.of(Map.of("active", true)));
+        assertThat(resDeep.ok()).isFalse();
+        assertThat(resDeep.error()).contains("Expression nested too deeply");
+
+        // 3. Dataset > 1,000,000 rows fails with clear error
+        List<Map<String, Object>> hugeData = java.util.Collections.nCopies(1_000_001, Map.of("active", true));
+        JDogoCompute.ComputeResult resHuge = JDogoCompute.runCompute("count", hugeData);
+        assertThat(resHuge.ok()).isFalse();
+        assertThat(resHuge.error()).isEqualTo("Dataset exceeds maximum limit of 1,000,000 rows");
+
+        // 4. A filtered aggregate over 1,000,000 rows finishes within a fixed time
+        List<Map<String, Object>> millionData = new java.util.ArrayList<>(1_000_000);
+        long expected = 0;
+        for (int i = 0; i < 1_000_000; i++) {
+            millionData.add(Map.of("active", true, "qty", i % 7));
+            expected += i % 7;
+        }
+        long t0 = System.nanoTime();
+        JDogoCompute.ComputeResult resMillion = JDogoCompute.runCompute("sum(qty) where active = true", millionData);
+        double seconds = (System.nanoTime() - t0) / 1e9;
+        assertThat(resMillion.ok()).isTrue();
+        assertThat(((Number) resMillion.value()).doubleValue()).isEqualTo((double) expected);
+        assertThat(seconds).as("1M-row filtered sum took %.2fs", seconds).isLessThan(5.0);
+    }
 }

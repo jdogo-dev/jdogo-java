@@ -878,4 +878,54 @@ class DocCodecTest {
         assertThatThrownBy(() -> new JDogoStreamReader(new java.io.StringReader(big)).forEachRemaining(r -> {}))
                 .hasMessageContaining("Maximum collection size");
     }
+
+    @Test
+    void testSecurityHardeningDecoderCases() {
+        // 1. Lone surrogates
+        Object surrogate = DocCodec.decode("\"\\ud800\"");
+        assertThat(surrogate).isEqualTo("\ud800");
+
+        // 2. Invalid UTF-8 is rejected, never replaced with U+FFFD: overlong "/", a stray byte, a lone surrogate
+        //    encoded in UTF-8, and a sequence cut short
+        for (byte[] bad : new byte[][] {
+                {'"', (byte) 0xC0, (byte) 0xAF, '"'}, {'"', (byte) 0xFF, '"'},
+                {'"', (byte) 0xED, (byte) 0xA0, (byte) 0x80, '"'}, {'"', 'a', (byte) 0xE2, (byte) 0x82, '"'}}) {
+            assertThatThrownBy(() -> ByteDocCodec.decode(bad))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("UTF-8");
+            assertThatThrownBy(() -> DocCodec.decode(new java.io.ByteArrayInputStream(bad)))
+                    .hasMessageContaining("UTF-8");
+            byte[] table = concat("@a\n".getBytes(java.nio.charset.StandardCharsets.UTF_8), bad);
+            assertThatThrownBy(() -> new JDogoStreamReader(new java.io.ByteArrayInputStream(table)).stream().toList())
+                    .hasRootCauseInstanceOf(java.nio.charset.MalformedInputException.class);
+        }
+        // Valid multi-byte text still decodes
+        assertThat(ByteDocCodec.decode("\"é😀東京\"".getBytes(java.nio.charset.StandardCharsets.UTF_8))).isEqualTo("é😀東京");
+
+        // 3. \u0000 in strings and keys
+        Object nullStr = DocCodec.decode("\"\\u0000\"");
+        assertThat(nullStr).isEqualTo("\u0000");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> nullKey = (Map<String, Object>) DocCodec.decode("{\"\\u0000\":1}");
+        assertThat(nullKey.get("\u0000")).isEqualTo(1);
+
+        // 4. 10 MB string
+        String bigStr = "\"" + "a".repeat(10_000_000) + "\"";
+        Object decodedBig = DocCodec.decode(bigStr);
+        assertThat(((String) decodedBig).length()).isEqualTo(10_000_000);
+
+        // 5. 64 and 65 levels of nesting
+        String depth64 = "[".repeat(64) + "1" + "]".repeat(64);
+        String depth65 = "[".repeat(65) + "1" + "]".repeat(65);
+        assertThat(DocCodec.decode(depth64)).isNotNull();
+        assertThatThrownBy(() -> DocCodec.decode(depth65))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("depth");
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
 }
