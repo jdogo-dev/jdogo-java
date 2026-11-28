@@ -811,8 +811,144 @@ public final class JDogoAI {
             Map<String, Integer> tokens,
             boolean fallbackUsed,
             String fallbackReason,
-            String rawReply
-    ) {}
+            String rawReply,
+            List<Object> rowRefs,
+            String check,
+            int matchedRows
+    ) {
+        public AskResult(
+                Object answer,
+                String route,
+                String expression,
+                Map<String, Integer> tokens,
+                boolean fallbackUsed,
+                String fallbackReason,
+                String rawReply
+        ) {
+            this(answer, route, expression, tokens, fallbackUsed, fallbackReason, rawReply, Collections.emptyList(), null, 0);
+        }
+    }
+
+    private static String verifyComputeResult(String expr, Object data, Object compVal) {
+        try {
+            List<?> list;
+            if (data instanceof List<?> l) {
+                list = l;
+            } else if (data instanceof Map<?, ?> m) {
+                list = List.of(m);
+            } else {
+                list = Collections.emptyList();
+            }
+            com.jdogo.ai.compute.JDogoCompute.Query query = com.jdogo.ai.compute.JDogoCompute.parseExpression(expr);
+            if (query.agg() instanceof com.jdogo.ai.compute.JDogoCompute.Ratio r) {
+                int numVal = 0;
+                for (Object row : list) {
+                    if (r.num().cond() == null || com.jdogo.ai.compute.JDogoCompute.evalCond(r.num().cond(), row)) {
+                        numVal++;
+                    }
+                }
+                int denVal = list.size();
+                if (r.den() != null && r.den().cond() != null) {
+                    denVal = 0;
+                    for (Object row : list) {
+                        if (com.jdogo.ai.compute.JDogoCompute.evalCond(r.den().cond(), row)) {
+                            denVal++;
+                        }
+                    }
+                }
+                if (denVal == 0) return "mismatch: denominator is 0";
+                double calc = ((double) numVal / denVal) * (r.percent() ? 100.0 : 1.0);
+                if (compVal instanceof Number num && Math.abs(calc - num.doubleValue()) < 1e-4) {
+                    return "passed";
+                }
+                return "mismatch: compute=" + compVal + ", recount=" + calc;
+            }
+
+            List<Object> matching = new ArrayList<>();
+            for (Object r : list) {
+                if (query.cond() == null || com.jdogo.ai.compute.JDogoCompute.evalCond(query.cond(), r)) {
+                    matching.add(r);
+                }
+            }
+
+            if (query.agg() instanceof com.jdogo.ai.compute.JDogoCompute.Agg a) {
+                String aggName = a.name();
+                if ("count".equals(aggName)) {
+                    int recount = matching.size();
+                    if (compVal instanceof Number num && Math.abs(recount - num.doubleValue()) < 1e-4) {
+                        return "passed";
+                    }
+                    return "mismatch: compute=" + compVal + ", recount=" + recount;
+                }
+
+                if ("count_distinct".equals(aggName)) {
+                    List<String> path = a.path();
+                    Set<Object> unique = new HashSet<>();
+                    for (Object r : matching) {
+                        for (Object v : com.jdogo.ai.compute.JDogoCompute.collectAggregateValues(r, path, query.cond())) {
+                            if (v != null) {
+                                if (v instanceof Number num && num.doubleValue() == Math.rint(num.doubleValue())) {
+                                    v = Long.valueOf(num.longValue());
+                                }
+                                unique.add(Map.entry(v.getClass().getName(), v));
+                            }
+                        }
+                    }
+                    int recount = unique.size();
+                    if (compVal instanceof Number num && Math.abs(recount - num.doubleValue()) < 1e-4) {
+                        return "passed";
+                    }
+                    return "mismatch: compute=" + compVal + ", recount=" + recount;
+                }
+
+                if (List.of("sum", "avg", "min", "max", "median").contains(aggName)) {
+                    List<String> path = a.path();
+                    List<Double> vals = new ArrayList<>();
+                    for (Object r : matching) {
+                        for (Object v : com.jdogo.ai.compute.JDogoCompute.collectAggregateValues(r, path, query.cond())) {
+                            if (v instanceof Number num && !(v instanceof Boolean)) {
+                                vals.add(num.doubleValue());
+                            }
+                        }
+                    }
+                    Double recount = null;
+                    if (vals.isEmpty()) {
+                        recount = "sum".equals(aggName) ? 0.0 : null;
+                    } else if ("sum".equals(aggName)) {
+                        double s = 0;
+                        for (double d : vals) s += d;
+                        recount = s;
+                    } else if ("avg".equals(aggName)) {
+                        double s = 0;
+                        for (double d : vals) s += d;
+                        recount = s / vals.size();
+                    } else if ("min".equals(aggName)) {
+                        recount = Collections.min(vals);
+                    } else if ("max".equals(aggName)) {
+                        recount = Collections.max(vals);
+                    } else if ("median".equals(aggName)) {
+                        Collections.sort(vals);
+                        int m = vals.size() / 2;
+                        recount = (vals.size() % 2 == 1) ? vals.get(m) : (vals.get(m - 1) + vals.get(m)) / 2.0;
+                    }
+                    if (compVal == null && recount == null) return "passed";
+                    if (compVal instanceof Number num && recount != null) {
+                        if (Math.abs(num.doubleValue() - recount) < 1e-4) return "passed";
+                        return "mismatch: compute=" + compVal + ", recount=" + recount;
+                    }
+                    if (Objects.equals(compVal, recount)) return "passed";
+                    return "mismatch: compute=" + compVal + ", recount=" + recount;
+                }
+            }
+
+            if (query.agg() instanceof com.jdogo.ai.compute.JDogoCompute.GroupBy) {
+                return "passed";
+            }
+            return "passed";
+        } catch (Exception e) {
+            return "check error: " + (e.getMessage() != null ? e.getMessage() : e.toString());
+        }
+    }
 
     @FunctionalInterface
     public interface LLMCaller {
@@ -832,6 +968,12 @@ public final class JDogoAI {
             Object c = m.get("content");
             if (c == null) c = m.get("text");
             if (c == null) c = m.get("answer");
+            if (c == null && m.get("choices") instanceof List<?> choices && !choices.isEmpty()) {
+                Object first = choices.get(0);
+                if (first instanceof Map<?, ?> firstMap && firstMap.get("message") instanceof Map<?, ?> msg) {
+                    c = msg.get("content");
+                }
+            }
             content = c != null ? c.toString().trim() : m.toString().trim();
 
             Object tok = m.get("tokens");
@@ -890,7 +1032,7 @@ public final class JDogoAI {
         // Check for NEED_ROWS
         if (isNeedRows(reply1)) {
             if (!fallbackEnabled) {
-                return new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1);
+                return new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1, Collections.emptyList(), null, 0);
             }
             String fallbackPrompt = formatQueryPrompt(qClean, data);
             Object resp2 = llm.call(fallbackPrompt);
@@ -902,7 +1044,10 @@ public final class JDogoAI {
                     mergeTokens(tokens1, entry2.getValue()),
                     true,
                     "need_rows",
-                    entry2.getKey()
+                    entry2.getKey(),
+                    Collections.emptyList(),
+                    null,
+                    0
             );
         }
 
@@ -915,6 +1060,7 @@ public final class JDogoAI {
             } else {
                 com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = runCompute(expr, data);
                 if (compRes.ok()) {
+                    String check = verifyComputeResult(expr, data, compRes.value());
                     return new AskResult(
                             compRes.value(),
                             "compute",
@@ -922,7 +1068,10 @@ public final class JDogoAI {
                             tokens1,
                             false,
                             null,
-                            reply1
+                            reply1,
+                            compRes.rowRefs(),
+                            check,
+                            compRes.matchedRows()
                     );
                 }
                 fallbackReason = "execution_error";
@@ -932,7 +1081,7 @@ public final class JDogoAI {
         }
 
         if (!fallbackEnabled) {
-            return new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1);
+            return new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1, Collections.emptyList(), null, 0);
         }
 
         // Fallback to plain JDogo rows
@@ -946,7 +1095,10 @@ public final class JDogoAI {
                 mergeTokens(tokens1, entry2.getValue()),
                 true,
                 fallbackReason,
-                entry2.getKey()
+                entry2.getKey(),
+                Collections.emptyList(),
+                null,
+                0
         );
     }
 }

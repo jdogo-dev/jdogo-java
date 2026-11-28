@@ -147,4 +147,21 @@ public class JDogoAskTest {
         assertThat(res.fallbackReason()).isNull();
         assertThat(res.answer()).isEqualTo("Engineering");
     }
+
+    @Test
+    public void testAskGroundedComputeRowRefsAndCheck() {
+        List<Map<String, Object>> dataWithId = List.of(
+                Map.of("order_id", "ORD-1", "status", "SHIPPED", "amount", 100),
+                Map.of("order_id", "ORD-2", "status", "PENDING", "amount", 200),
+                Map.of("order_id", "ORD-3", "status", "SHIPPED", "amount", 300)
+        );
+        JDogoAI.LLMCaller mockLlm = prompt -> "count where status = \"SHIPPED\"";
+        JDogoAI.AskResult res = JDogoAI.ask("How many shipped?", dataWithId, mockLlm);
+        assertThat(res.route()).isEqualTo("compute");
+        assertThat(((Number) res.answer()).doubleValue()).isEqualTo(2.0);
+        assertThat(res.matchedRows()).isEqualTo(2);
+        assertThat(res.rowRefs()).containsExactly("ORD-1", "ORD-3");
+        assertThat(res.check()).isEqualTo("passed");
+        assertThat(res.expression()).isEqualTo("count where status = \"SHIPPED\"");
+    }
 }
