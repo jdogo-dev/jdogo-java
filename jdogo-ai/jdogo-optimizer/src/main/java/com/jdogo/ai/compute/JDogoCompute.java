@@ -910,7 +910,19 @@ public final class JDogoCompute {
 
     public static final int MAX_DATASET_ROWS = 1_000_000;
 
+    /** Most row references a result carries. */
+    public static final int ROW_REFS_CAP = 1000;
+
+    /** Evaluates without row references; see {@link #runCompute(String, Object, boolean)}. */
     public static ComputeResult runCompute(String expr, Object data) {
+        return runCompute(expr, data, false);
+    }
+
+    /**
+     * @param withRefs fill {@code rowRefs} with the ID (or else index) of up to 1,000 matching rows. Finding the
+     *                 ID column costs a pass over the data, so plain compute leaves it off.
+     */
+    public static ComputeResult runCompute(String expr, Object data, boolean withRefs) {
         if (expr != null && expr.length() > 2000) {
             return ComputeResult.failure("Parse error: Expression too long");
         }
@@ -936,15 +948,20 @@ public final class JDogoCompute {
             return ComputeResult.failure("Parse error: " + t.getMessage());
         }
 
-        return evaluate(query, rows);
+        return evaluate(query, rows, withRefs);
     }
 
-    private static ComputeResult evaluateRatio(Ratio r, List<?> rows) {
-        ComputeResult num = evaluate(r.num(), rows);
+    private static ComputeResult evaluateRatio(Ratio r, List<?> rows, boolean withRefs) {
+        if (r.den() == null && !(r.num().agg() instanceof Agg a && "count".equals(a.name()))) {
+            // percent(A) divides by the row count, which only makes sense when A counts rows
+            return ComputeResult.failure(r.name() + " of a sum or average needs a denominator, for example "
+                    + r.name() + "(sum(x) where ..., sum(x))");
+        }
+        ComputeResult num = evaluate(r.num(), rows, withRefs);
         if (!num.ok()) return num;
         Object denValue = (double) rows.size();
         if (r.den() != null) {
-            ComputeResult den = evaluate(r.den(), rows);
+            ComputeResult den = evaluate(r.den(), rows, false);
             if (!den.ok()) return den;
             denValue = den.value();
         }
@@ -956,8 +973,8 @@ public final class JDogoCompute {
         return ComputeResult.success(r.percent() ? value * 100 : value, num.matchedRows(), num.rowRefs(), num.rowRefsCapped());
     }
 
-    private static ComputeResult evaluate(Query query, List<?> rows) {
-        if (query.agg instanceof Ratio r) return evaluateRatio(r, rows);
+    private static ComputeResult evaluate(Query query, List<?> rows, boolean withRefs) {
+        if (query.agg instanceof Ratio r) return evaluateRatio(r, rows, withRefs);
         try {
             String aggName;
             if (query.agg instanceof Agg a) {
@@ -989,24 +1006,22 @@ public final class JDogoCompute {
                 validatePath(p, rows);
             }
 
-            String idCol = com.jdogo.ai.JDogoAI.findIdColumn(rows, null);
             List<Object> matchingRows = new ArrayList<>();
-            List<Object> matchingRefs = new ArrayList<>();
-            for (int i = 0; i < rows.size(); i++) {
-                Object r = rows.get(i);
-                if (query.cond == null || evalCond(query.cond, r)) {
-                    matchingRows.add(r);
-                    if (idCol != null && r instanceof Map<?, ?> m && m.containsKey(idCol)) {
-                        matchingRefs.add(m.get(idCol));
-                    } else {
-                        matchingRefs.add(i);
+            for (Object r : rows) {
+                if (query.cond == null || evalCond(query.cond, r)) matchingRows.add(r);
+            }
+            int matchedRows = matchingRows.size();
+            List<Object> rowRefs = new ArrayList<>();
+            if (withRefs) {
+                String idCol = com.jdogo.ai.JDogoAI.findIdColumn(rows, null);
+                for (int i = 0; i < rows.size() && rowRefs.size() < ROW_REFS_CAP; i++) {
+                    Object r = rows.get(i);
+                    if (query.cond == null || evalCond(query.cond, r)) {
+                        rowRefs.add(idCol != null && r instanceof Map<?, ?> m && m.containsKey(idCol) ? m.get(idCol) : i);
                     }
                 }
             }
-
-            int matchedRows = matchingRows.size();
-            List<Object> rowRefs = matchedRows > 1000 ? matchingRefs.subList(0, 1000) : matchingRefs;
-            boolean rowRefsCapped = matchedRows > 1000;
+            boolean rowRefsCapped = withRefs && matchedRows > ROW_REFS_CAP;
 
             if ("count".equals(aggName)) {
                 return ComputeResult.success((double) matchedRows, matchedRows, rowRefs, rowRefsCapped);
@@ -1522,5 +1537,146 @@ public final class JDogoCompute {
             return COMPUTE_INSTRUCTION + "\n\n" + dataBlock + "\n\nQuestion: " + qStr;
         }
         throw new IllegalArgumentException("Unknown view: " + view + ". Expected 'schema' or 'full'.");
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Independent check
+    //
+    // A second, deliberately simple evaluator. It shares only the parser with runCompute: conditions and
+    // aggregates are recomputed with plain loops over plain top-level fields. Anything it cannot recompute
+    // exactly (nested paths, list fields, group-by, values of mixed types) is "not checked", never "passed".
+    // ---------------------------------------------------------------------------------------------
+
+    private static final class NotCheckable extends RuntimeException {
+        NotCheckable(String reason) { super(reason, null, false, false); }
+    }
+
+    private static Object flat(Object row, List<String> path) {
+        if (path == null || path.size() != 1 || !(row instanceof Map<?, ?> m)) throw new NotCheckable("nested path");
+        Object v = m.get(path.get(0));
+        if (v instanceof Map<?, ?> || v instanceof Collection<?>) throw new NotCheckable("list or object field");
+        return v;
+    }
+
+    private static boolean sameKind(Object a, Object b) {
+        return (a instanceof Number && b instanceof Number) || a.getClass() == b.getClass();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int order(Object a, Object b) {
+        if (a instanceof Number x && b instanceof Number y) return Double.compare(x.doubleValue(), y.doubleValue());
+        if (a instanceof String x && b instanceof String y) return x.compareTo(y);
+        throw new NotCheckable("mixed types");
+    }
+
+    private static boolean same(Object a, Object b) {
+        if (a instanceof Number x && b instanceof Number y) return x.doubleValue() == y.doubleValue();
+        return a.equals(b);
+    }
+
+    private static boolean holds(Cond c, Object row) {
+        if (c instanceof And a) return holds(a.left(), row) && holds(a.right(), row);
+        if (c instanceof Or o) return holds(o.left(), row) || holds(o.right(), row);
+        if (c instanceof Not n) return !holds(n.inner(), row);
+        if (c instanceof IsNull n) return flat(row, n.path()) == null;
+        if (c instanceof IsNotNull n) return flat(row, n.path()) != null;
+        if (c instanceof In in) {
+            Object v = flat(row, in.path());
+            if (v == null) return false;
+            for (Object t : in.values()) {
+                if (t != null && !sameKind(v, t)) throw new NotCheckable("mixed types");
+                if (t != null && same(v, t)) return true;
+            }
+            return false;
+        }
+        if (c instanceof Compare cmp) {
+            Object v = flat(row, cmp.path()), t = cmp.value();
+            String op = cmp.op();
+            if (v == null || t == null) {
+                if ("=".equals(op)) return v == null && t == null;
+                if ("!=".equals(op)) return !(v == null && t == null);
+                return false;
+            }
+            if (!sameKind(v, t) || (v instanceof Boolean && !"=".equals(op) && !"!=".equals(op))) {
+                throw new NotCheckable("mixed types");
+            }
+            return switch (op) {
+                case "=" -> same(v, t);
+                case "!=" -> !same(v, t);
+                case "<" -> order(v, t) < 0;
+                case "<=" -> order(v, t) <= 0;
+                case ">" -> order(v, t) > 0;
+                case ">=" -> order(v, t) >= 0;
+                default -> throw new NotCheckable("operator " + op);
+            };
+        }
+        throw new NotCheckable("condition");
+    }
+
+    private static Double recompute(Query q, List<?> rows) {
+        if (q.agg() instanceof Ratio r) {
+            Double num = recompute(r.num(), rows);
+            Double den = r.den() != null ? recompute(r.den(), rows) : (double) rows.size();
+            if (num == null || den == null || den == 0) throw new NotCheckable("ratio part is not a number");
+            return num / den * (r.percent() ? 100 : 1);
+        }
+        if (!(q.agg() instanceof Agg agg)) throw new NotCheckable("group-by");
+        List<Object> matching = new ArrayList<>();
+        for (Object r : rows) if (q.cond() == null || holds(q.cond(), r)) matching.add(r);
+        if ("count".equals(agg.name())) return (double) matching.size();
+        List<Object> values = new ArrayList<>();
+        for (Object r : matching) {
+            Object v = flat(r, agg.path());
+            if (v != null) values.add(v);
+        }
+        if ("count_distinct".equals(agg.name())) {
+            Set<String> keys = new HashSet<>();
+            for (Object v : values) keys.add(v instanceof Number n ? "n:" + n.doubleValue() : v.getClass().getSimpleName() + ":" + v);
+            return (double) keys.size();
+        }
+        double[] nums = new double[values.size()];
+        for (int i = 0; i < nums.length; i++) {
+            if (!(values.get(i) instanceof Number n) || values.get(i) instanceof Boolean) throw new NotCheckable("non-numeric values");
+            nums[i] = n.doubleValue();
+        }
+        if ("sum".equals(agg.name())) return Arrays.stream(nums).sum();
+        if (nums.length == 0) return null;
+        return switch (agg.name()) {
+            case "avg" -> Arrays.stream(nums).sum() / nums.length;
+            case "min" -> Arrays.stream(nums).min().getAsDouble();
+            case "max" -> Arrays.stream(nums).max().getAsDouble();
+            case "median" -> {
+                double[] s = nums.clone();
+                Arrays.sort(s);
+                int m = s.length / 2;
+                yield s.length % 2 == 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+            }
+            default -> throw new NotCheckable(agg.name());
+        };
+    }
+
+    /**
+     * Recomputes {@code expr} over {@code data} independently of runCompute.
+     *
+     * @return "passed", "mismatch: ..." or "not checked: &lt;reason&gt;" (nested paths, list fields, group-by, mixed types)
+     */
+    public static String verifyResult(String expr, Object data, Object value) {
+        Double expected;
+        try {
+            List<?> rows = data instanceof List<?> l ? l : data instanceof Map<?, ?> m ? List.of(m) : null;
+            if (rows == null) return "not checked: data is not a list of records";
+            expected = recompute(parseExpression(expr), rows);
+        } catch (NotCheckable e) {
+            return "not checked: " + e.getMessage();
+        } catch (Exception | StackOverflowError e) {
+            return "not checked: " + e.getClass().getSimpleName();
+        }
+        if (value != null && (!(value instanceof Number) || value instanceof Boolean)) return "not checked: non-numeric result";
+        Double actual = value == null ? null : ((Number) value).doubleValue();
+        if (actual == null || expected == null) {
+            return actual == null && expected == null ? "passed" : "mismatch: compute=" + value + ", recount=" + expected;
+        }
+        double tol = 1e-9 * Math.max(1.0, Math.max(Math.abs(actual), Math.abs(expected)));
+        return Math.abs(actual - expected) <= tol ? "passed" : "mismatch: compute=" + value + ", recount=" + expected;
     }
 }
