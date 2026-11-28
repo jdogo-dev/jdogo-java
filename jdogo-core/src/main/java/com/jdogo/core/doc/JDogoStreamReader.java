@@ -45,8 +45,11 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
         try {
             String line;
             // Lines are not trimmed: spaces at either end are part of keys and values.
+            boolean first = true;
             while ((line = reader.readLine()) != null) {
-                if (!line.isEmpty()) break;
+                if (first && !line.isEmpty() && line.charAt(0) == '\uFEFF') line = line.substring(1); // byte-order mark
+                first = false;
+                if (!line.isBlank()) break;
             }
             if (line == null) {
                 closed = true;

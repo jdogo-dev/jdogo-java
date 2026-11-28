@@ -291,14 +291,18 @@ public class CompactFormatCodec implements FormatCodec {
         int n;
         while ((n = reader.read(buf)) > 0) all.append(buf, 0, n);
         String text = all.toString();
+        if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1); // byte-order mark
 
         if (isGenericTarget(type, genericType)) {
+            if (text.startsWith("@empty[]") && !Map.class.isAssignableFrom(type)) {
+                return (T) new ArrayList<>(); // the 1.x empty list, read as a list as Python and TypeScript do
+            }
             try {
                 return (T) DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
             } catch (Exception e) {
-                String msg = String.valueOf(e.getMessage());
-                if (msg.startsWith("Maximum")) throw e;
-                // otherwise: payload written by an older encoder or using legacy delimiter syntax (|), fall through to the legacy reader
+                // Only text carrying 1.x markers ('|' rows, {k=v}) goes to the 1.x reader; anything else that
+                // does not parse is an error, never invented values.
+                if (String.valueOf(e.getMessage()).startsWith("Maximum") || !DocCodec.looksV1(text)) throw e;
             }
         } else if (BuiltInCodecs.isScalar(type) && text.startsWith("\"")) {
             Object v = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
@@ -309,8 +313,8 @@ public class CompactFormatCodec implements FormatCodec {
             try {
                 tree = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
             } catch (IllegalArgumentException e) {
-                if (String.valueOf(e.getMessage()).startsWith("Maximum")) throw e;
-                tree = LEGACY; // not a 2.x document: 1.x text, read below
+                if (String.valueOf(e.getMessage()).startsWith("Maximum") || !DocCodec.looksV1(text)) throw e;
+                tree = LEGACY; // not a 2.x document but 1.x text: read below
             }
             if (tree != LEGACY) {
                 return DocBinder.fromTree(tree, genericType != null ? genericType : type);

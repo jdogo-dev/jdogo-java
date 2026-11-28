@@ -36,12 +36,34 @@ public class JDogoOptimizer {
         }
     }
 
+    public static JDogoOptimizer create() {
+        return builder().build();
+    }
+
     public static Builder builder() {
         return new Builder();
     }
 
     public OptimizedPayload optimize(Object input) {
+        long startNs = System.nanoTime();
+        String tokenizerLabel = encoding.name().toLowerCase(Locale.ROOT) + " (measured)";
+
         if (input == null) {
+            Map<String, Object> receipt = new LinkedHashMap<>();
+            receipt.put("chosen", "json");
+            receipt.put("reason", "tiny payload (overhead exceeds data savings)");
+            receipt.put("tokenizer", tokenizerLabel);
+            receipt.put("candidates", List.of(
+                    Map.of("format", "jdogo", "tokens", 1),
+                    Map.of("format", "toon", "tokens", 1),
+                    Map.of("format", "json", "tokens", 1)
+            ));
+            receipt.put("instructionTokens", 0);
+            receipt.put("savedTokens", 0);
+            receipt.put("savedPercent", 0.0);
+            receipt.put("fallback", null);
+            receipt.put("encodeMs", 0.0);
+
             return OptimizedPayload.builder()
                     .content("null")
                     .format(FormatMode.JSON)
@@ -52,6 +74,7 @@ public class JDogoOptimizer {
                     .tokenReductionPercent(0.0)
                     .byteReductionPercent(0.0)
                     .explanation("Input is null")
+                    .receipt(receipt)
                     .build();
         }
 
@@ -88,15 +111,85 @@ public class JDogoOptimizer {
             return fallbackJson(jsonPayload, baseTokens, baseBytes, "All candidates failed; falling back to JSON");
         }
 
-        // 3. Selection based on strategy
-        Candidate winner = selectWinner(candidates);
+        // Check if payload is tiny: single object/record or empty collection where overhead dominates
+        boolean isTiny = false;
+        if (input instanceof Collection<?> coll) {
+            if (coll.size() <= 1) isTiny = true;
+        } else if (input instanceof Map<?, ?> map) {
+            if (map.size() <= 2 && map.values().stream().noneMatch(v -> v instanceof Collection<?> || v instanceof Map<?, ?>)) {
+                isTiny = true;
+            }
+        } else if (input.getClass().isArray()) {
+            if (java.lang.reflect.Array.getLength(input) <= 1) isTiny = true;
+        } else if (com.jdogo.core.codec.BuiltInCodecs.isScalar(input.getClass())) {
+            isTiny = true;
+        }
+
+        // 3. Selection based on strategy or tiny payload
+        Candidate winner;
+        String reason;
+        if (isTiny) {
+            winner = candidates.stream()
+                    .filter(c -> c.mode == FormatMode.JSON)
+                    .findFirst()
+                    .orElse(candidates.get(0));
+            reason = "tiny payload (overhead exceeds data savings)";
+        } else {
+            winner = selectWinner(candidates);
+            if (winner.mode == FormatMode.COMPACT || winner.mode == FormatMode.TYPED) {
+                reason = "fewest tokens";
+            } else if (winner.mode == FormatMode.TOON) {
+                reason = "fewest tokens";
+            } else {
+                reason = "json has fewer tokens";
+            }
+        }
 
         // Budget check
         if (tokenBudget > 0 && winner.tokens > tokenBudget) {
-            // Find one within budget or smallest
             candidates.sort(Comparator.comparingInt(c -> c.tokens));
             winner = candidates.get(0);
         }
+
+        String chosenName = switch (winner.mode) {
+            case COMPACT, TYPED -> "jdogo";
+            case TOON -> "toon";
+            case JSON -> "json";
+            default -> winner.mode.name().toLowerCase(Locale.ROOT);
+        };
+
+        List<Map<String, Object>> candidateList = new ArrayList<>();
+        int jdogoTokens = 0;
+        int toonTokens = 0;
+        int jsonTokens = baseTokens;
+        for (Candidate c : candidates) {
+            String fname = switch (c.mode) {
+                case COMPACT, TYPED -> "jdogo";
+                case TOON -> "toon";
+                case JSON -> "json";
+                default -> c.mode.name().toLowerCase(Locale.ROOT);
+            };
+            candidateList.add(Map.of("format", fname, "tokens", c.tokens));
+            if (c.mode == FormatMode.COMPACT || c.mode == FormatMode.TYPED) jdogoTokens = c.tokens;
+            if (c.mode == FormatMode.TOON) toonTokens = c.tokens;
+            if (c.mode == FormatMode.JSON) jsonTokens = c.tokens;
+        }
+
+        int savedTokens = "jdogo".equals(chosenName) ? Math.max(0, jsonTokens - jdogoTokens) : 0;
+        double savedPercent = Math.round((((double) savedTokens / Math.max(1, jsonTokens)) * 100.0) * 10.0) / 10.0;
+        int instructionTokens = "jdogo".equals(chosenName) ? 41 : 0;
+        double encodeMs = Math.round(((System.nanoTime() - startNs) / 1_000_000.0) * 100.0) / 100.0;
+
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        receipt.put("chosen", chosenName);
+        receipt.put("reason", reason);
+        receipt.put("tokenizer", tokenizerLabel);
+        receipt.put("candidates", candidateList);
+        receipt.put("instructionTokens", instructionTokens);
+        receipt.put("savedTokens", savedTokens);
+        receipt.put("savedPercent", savedPercent);
+        receipt.put("fallback", null);
+        receipt.put("encodeMs", encodeMs);
 
         double tokenReduction = baseTokens > 0 ? ((baseTokens - winner.tokens) / (double) baseTokens) * 100.0 : 0.0;
         double byteReduction = baseBytes > 0 ? ((baseBytes - winner.bytes) / (double) baseBytes) * 100.0 : 0.0;
@@ -115,6 +208,7 @@ public class JDogoOptimizer {
                 .tokenReductionPercent(tokenReduction)
                 .byteReductionPercent(byteReduction)
                 .explanation(explanation)
+                .receipt(receipt)
                 .build();
     }
 
@@ -132,6 +226,17 @@ public class JDogoOptimizer {
     }
 
     private OptimizedPayload fallbackJson(String json, int tokens, int bytes, String reason) {
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        receipt.put("chosen", "json");
+        receipt.put("reason", reason);
+        receipt.put("tokenizer", encoding.name().toLowerCase(Locale.ROOT) + " (measured)");
+        receipt.put("candidates", List.of(Map.of("format", "json", "tokens", tokens)));
+        receipt.put("instructionTokens", 0);
+        receipt.put("savedTokens", 0);
+        receipt.put("savedPercent", 0.0);
+        receipt.put("fallback", "json");
+        receipt.put("encodeMs", 0.0);
+
         return OptimizedPayload.builder()
                 .content(json)
                 .format(FormatMode.JSON)
@@ -142,6 +247,7 @@ public class JDogoOptimizer {
                 .tokenReductionPercent(0.0)
                 .byteReductionPercent(0.0)
                 .explanation(reason)
+                .receipt(receipt)
                 .build();
     }
 
