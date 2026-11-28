@@ -489,6 +489,17 @@ public final class DocCodec {
         return sb.toString();
     }
 
+    /**
+     * One value on one line, readable on its own by {@link #decode(String)}: like {@link #encodeInline}, but
+     * a string that would start a document (such as {@code @end}) is quoted. Used by the context wire format.
+     */
+    public static String encodeValue(Object v) {
+        checkDepth(v);
+        StringBuilder sb = new StringBuilder();
+        writeInline(sb, v, false, true);
+        return sb.toString();
+    }
+
     public static String encodeOptimized(Object v) {
         return encodeOptimized(v, true);
     }

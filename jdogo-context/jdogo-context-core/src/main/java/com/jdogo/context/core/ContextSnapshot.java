@@ -1,12 +1,26 @@
 package com.jdogo.context.core;
 
-import java.io.BufferedReader;
-import java.io.StringReader;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
+/**
+ * One version of a context's state.
+ *
+ * <pre>
+ * !JDOGO/2 @mode SNAPSHOT @context session-42 @tenant acme @version 1 @time 1795788793538 @hash 9f2c…
+ * user=ana
+ * cart=[sku-1,sku-2]
+ * @end
+ * </pre>
+ *
+ * Values are JDogo inline values, so numbers, strings, lists and objects come back exactly. Reading checks
+ * the {@code @hash} and the closing {@code @end}, so a truncated or altered snapshot is rejected.
+ * See {@link ContextWire} for the rules.
+ */
 public final class ContextSnapshot {
 
     private final String contextId;
@@ -17,21 +31,16 @@ public final class ContextSnapshot {
     private final Map<String, Object> state;
 
     public ContextSnapshot(String contextId, String tenantId, long version, long timestamp, Map<String, Object> state) {
-        this.contextId = Objects.requireNonNull(contextId, "contextId required");
-        this.tenantId = tenantId != null ? tenantId : "default";
-        this.version = version;
-        this.timestamp = timestamp;
-        this.state = Collections.unmodifiableMap(new LinkedHashMap<>(state != null ? state : Collections.emptyMap()));
-        this.stateHash = computeHash(this.state);
+        this(contextId, tenantId, version, timestamp, null, state);
     }
 
     public ContextSnapshot(String contextId, String tenantId, long version, long timestamp, String stateHash, Map<String, Object> state) {
-        this.contextId = Objects.requireNonNull(contextId, "contextId required");
-        this.tenantId = tenantId != null ? tenantId : "default";
+        this.contextId = ContextWire.checkId("contextId", Objects.requireNonNull(contextId, "contextId required"));
+        this.tenantId = tenantId != null ? ContextWire.checkId("tenantId", tenantId) : "default";
         this.version = version;
         this.timestamp = timestamp;
         this.state = Collections.unmodifiableMap(new LinkedHashMap<>(state != null ? state : Collections.emptyMap()));
-        this.stateHash = stateHash != null ? stateHash : computeHash(this.state);
+        this.stateHash = stateHash != null ? stateHash : ContextWire.hashState(this.state);
     }
 
     public String getContextId() { return contextId; }
@@ -49,68 +58,52 @@ public final class ContextSnapshot {
           .append(" @time ").append(timestamp)
           .append(" @hash ").append(stateHash)
           .append("\n");
-
         for (Map.Entry<String, Object> entry : state.entrySet()) {
-            sb.append(entry.getKey()).append("=").append(entry.getValue()).append("\n");
+            sb.append(ContextWire.encodeKey(entry.getKey())).append('=')
+              .append(ContextWire.encodeValue(entry.getValue())).append('\n');
         }
         sb.append("@end");
         return sb.toString();
     }
 
-    public static ContextSnapshot fromWireFormat(String wire) throws Exception {
-        BufferedReader br = new BufferedReader(new StringReader(wire));
-        String header = br.readLine();
-        if (header == null || !header.startsWith("!JDOGO/2 @mode SNAPSHOT")) {
-            throw new IllegalArgumentException("Not a valid JDogo SNAPSHOT wire payload: " + header);
+    public static ContextSnapshot fromWireFormat(String wire) {
+        List<String> lines = ContextHeader.lines(wire);
+        String header = lines.get(0);
+        if (!header.startsWith("!JDOGO/2 @mode SNAPSHOT")) {
+            throw new IllegalArgumentException("Not a JDogo SNAPSHOT: " + header);
         }
+        String contextId = ContextHeader.attr(header, "@context");
+        String tenantId = ContextHeader.attr(header, "@tenant");
+        long version = ContextHeader.longAttr(header, "@version");
+        long timestamp = ContextHeader.longAttr(header, "@time");
+        String declaredHash = ContextHeader.attr(header, "@hash");
 
-        String contextId = extractAnnotation(header, "@context");
-        String tenantId = extractAnnotation(header, "@tenant");
-        long version = Long.parseLong(extractAnnotation(header, "@version"));
-        long timestamp = Long.parseLong(extractAnnotation(header, "@time"));
-        String stateHash = extractAnnotation(header, "@hash");
-
+        List<String[]> entries = new ArrayList<>();
         Map<String, Object> state = new LinkedHashMap<>();
-        String line;
-        while ((line = br.readLine()) != null) {
-            line = line.trim();
-            if (line.isEmpty() || line.startsWith("@end")) break;
-            int eq = line.indexOf('=');
-            if (eq != -1) {
-                state.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
-            }
+        for (String line : ContextHeader.body(lines)) {
+            String[] kv = ContextWire.splitEntry(line);
+            entries.add(kv);
+            state.put(ContextWire.decodeKey(kv[0]), ContextWire.decodeValue(kv[1]));
         }
-
-        return new ContextSnapshot(contextId, tenantId, version, timestamp, stateHash, state);
+        String computed = ContextWire.hash(entries);
+        if (declaredHash != null && !declaredHash.equalsIgnoreCase(computed)
+                && !declaredHash.equalsIgnoreCase(legacyHash(entries))) {
+            throw new IllegalArgumentException("Snapshot " + contextId + " v" + version + " failed its state hash check");
+        }
+        return new ContextSnapshot(contextId, tenantId, version, timestamp, ContextWire.hashState(state), state);
     }
 
+    /** The hash of the state, as {@link #getStateHash()} reports it. */
     public static String computeHash(Map<String, Object> map) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            List<String> keys = new ArrayList<>(map.keySet());
-            Collections.sort(keys);
-            StringBuilder sb = new StringBuilder();
-            for (String k : keys) {
-                sb.append(k).append("=").append(map.get(k)).append(";");
-            }
-            byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest) {
-                hex.append(String.format("%02x", b));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("SHA-256 unavailable", e);
-        }
+        return ContextWire.hashState(map);
     }
 
-    private static String extractAnnotation(String header, String annotation) {
-        int idx = header.indexOf(annotation);
-        if (idx == -1) return null;
-        int start = idx + annotation.length();
-        while (start < header.length() && header.charAt(start) == ' ') start++;
-        int end = header.indexOf(' ', start);
-        if (end == -1) end = header.length();
-        return header.substring(start, end).trim();
+    /** Snapshots written before 2.1 hashed the raw text sorted as Java strings. */
+    private static String legacyHash(List<String[]> entries) {
+        List<String[]> sorted = new ArrayList<>(entries);
+        sorted.sort((a, b) -> a[0].compareTo(b[0]));
+        StringBuilder sb = new StringBuilder();
+        for (String[] e : sorted) sb.append(e[0]).append('=').append(e[1]).append(';');
+        return ContextWire.sha256Hex(sb.toString());
     }
 }

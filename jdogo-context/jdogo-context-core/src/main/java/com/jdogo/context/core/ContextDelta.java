@@ -1,7 +1,5 @@
 package com.jdogo.context.core;
 
-import java.io.BufferedReader;
-import java.io.StringReader;
 import java.util.*;
 
 public record ContextDelta(
@@ -12,17 +10,18 @@ public record ContextDelta(
         List<DeltaMutation> mutations
 ) {
     public ContextDelta {
+        ContextWire.checkId("contextId", contextId);
+        tenantId = tenantId != null ? ContextWire.checkId("tenantId", tenantId) : "default";
         mutations = Collections.unmodifiableList(new ArrayList<>(mutations));
     }
 
     public String toWireFormat() {
         StringBuilder sb = new StringBuilder();
         sb.append("!JDOGO/2 @mode DELTA @context ").append(contextId)
-          .append(" @tenant ").append(tenantId != null ? tenantId : "default")
+          .append(" @tenant ").append(tenantId)
           .append(" @base ").append(baseVersion)
           .append(" @version ").append(targetVersion)
           .append("\n");
-
         for (DeltaMutation m : mutations) {
             sb.append(m.toWireString()).append("\n");
         }
@@ -30,36 +29,17 @@ public record ContextDelta(
         return sb.toString();
     }
 
-    public static ContextDelta fromWireFormat(String wire) throws Exception {
-        BufferedReader br = new BufferedReader(new StringReader(wire));
-        String header = br.readLine();
-        if (header == null || !header.startsWith("!JDOGO/2 @mode DELTA")) {
-            throw new IllegalArgumentException("Not a valid JDogo DELTA wire payload: " + header);
+    public static ContextDelta fromWireFormat(String wire) {
+        List<String> lines = ContextHeader.lines(wire);
+        String header = lines.get(0);
+        if (!header.startsWith("!JDOGO/2 @mode DELTA")) {
+            throw new IllegalArgumentException("Not a JDogo DELTA: " + header);
         }
-
-        String contextId = extractAnnotation(header, "@context");
-        String tenantId = extractAnnotation(header, "@tenant");
-        long baseVersion = Long.parseLong(extractAnnotation(header, "@base"));
-        long targetVersion = Long.parseLong(extractAnnotation(header, "@version"));
-
         List<DeltaMutation> list = new ArrayList<>();
-        String line;
-        while ((line = br.readLine()) != null) {
-            line = line.trim();
-            if (line.isEmpty() || line.startsWith("@end")) break;
+        for (String line : ContextHeader.body(lines)) {
             list.add(DeltaMutation.fromWireString(line));
         }
-
-        return new ContextDelta(contextId, tenantId, baseVersion, targetVersion, list);
-    }
-
-    private static String extractAnnotation(String header, String annotation) {
-        int idx = header.indexOf(annotation);
-        if (idx == -1) return null;
-        int start = idx + annotation.length();
-        while (start < header.length() && header.charAt(start) == ' ') start++;
-        int end = header.indexOf(' ', start);
-        if (end == -1) end = header.length();
-        return header.substring(start, end).trim();
+        return new ContextDelta(ContextHeader.attr(header, "@context"), ContextHeader.attr(header, "@tenant"),
+                ContextHeader.longAttr(header, "@base"), ContextHeader.longAttr(header, "@version"), list);
     }
 }

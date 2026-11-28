@@ -82,12 +82,12 @@ public class JDogoCoreMapper implements JDogoMapper {
 
     @Override
     public <T> T read(InputStream input, Class<T> type) {
-        return read(new InputStreamReader(input, StandardCharsets.UTF_8), type);
+        return read(com.jdogo.core.doc.Utf8.reader(input), type);
     }
 
     @Override
     public <T> T read(InputStream input, TypeReference<T> typeReference) {
-        return read(new InputStreamReader(input, StandardCharsets.UTF_8), typeReference);
+        return read(com.jdogo.core.doc.Utf8.reader(input), typeReference);
     }
 
     @Override
