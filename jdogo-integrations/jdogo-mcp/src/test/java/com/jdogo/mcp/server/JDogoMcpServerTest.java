@@ -175,4 +175,165 @@ class JDogoMcpServerTest {
         String doc = compact.substring(0, compact.indexOf("\n#"));
         assertThat(mapper.readTree(call("jdogo_decode", Map.of("jdogo", doc)))).isEqualTo(mapper.readTree(rows));
     }
+
+    private JsonNode raw(String tool, Object arguments) throws Exception {
+        java.util.Map<String, Object> params = new java.util.LinkedHashMap<>();
+        params.put("name", tool);
+        if (arguments != null) params.put("arguments", arguments);
+        Map<String, Object> req = Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/call", "params", params);
+        return mapper.readTree(server.handleMessage(mapper.writeValueAsString(req)));
+    }
+
+    @Test
+    @DisplayName("Bad calls say what is wrong instead of returning an internal error")
+    void testClearErrors() throws Exception {
+        JsonNode missing = raw("jdogo_diff", Map.of("base_snapshot", "x"));
+        assertThat(missing.get("error").get("code").asInt()).isEqualTo(-32602);
+        assertThat(missing.get("error").get("message").asText()).contains("'target_json'").contains("jdogo_diff");
+
+        JsonNode noArgs = raw("jdogo_compute", null);
+        assertThat(noArgs.get("error").get("message").asText()).contains("Missing required argument");
+
+        JsonNode wrongType = raw("jdogo_tokens", Map.of("text", 5));
+        assertThat(wrongType.get("error").get("message").asText()).contains("must be a string");
+
+        JsonNode unknown = raw("jdogo_nope", Map.of());
+        assertThat(unknown.get("error").get("code").asInt()).isEqualTo(-32602);
+
+        // The tool ran and failed: a result with isError, so the agent can read why and retry
+        JsonNode failed = raw("jdogo_compress", Map.of("json", "{not json"));
+        assertThat(failed.get("result").get("isError").asBoolean()).isTrue();
+        assertThat(failed.get("result").get("content").get(0).get("text").asText()).startsWith("Error in jdogo_compress");
+    }
+
+    @Test
+    @DisplayName("Negotiates protocol version during initialize (2025-06-18, 2025-03-26, 2024-11-05, and fallback)")
+    void testProtocolVersionNegotiation() throws Exception {
+        // Supported 2025-06-18
+        String init2025 = server.handleMessage("""
+                {"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
+                """);
+        JsonNode res2025 = mapper.readTree(init2025);
+        assertThat(res2025.get("result").get("protocolVersion").asText()).isEqualTo("2025-06-18");
+        assertThat(server.supportsStructuredContent()).isTrue();
+
+        // Supported 2025-03-26
+        String initMar = server.handleMessage("""
+                {"jsonrpc":"2.0","id":11,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}
+                """);
+        JsonNode resMar = mapper.readTree(initMar);
+        assertThat(resMar.get("result").get("protocolVersion").asText()).isEqualTo("2025-03-26");
+        assertThat(server.supportsStructuredContent()).isFalse();
+
+        // Supported 2024-11-05
+        String init2024 = server.handleMessage("""
+                {"jsonrpc":"2.0","id":12,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}
+                """);
+        JsonNode res2024 = mapper.readTree(init2024);
+        assertThat(res2024.get("result").get("protocolVersion").asText()).isEqualTo("2024-11-05");
+        assertThat(server.supportsStructuredContent()).isFalse();
+
+        // Unsupported version falls back to 2025-06-18
+        String initOther = server.handleMessage("""
+                {"jsonrpc":"2.0","id":13,"method":"initialize","params":{"protocolVersion":"unknown-v99"}}
+                """);
+        JsonNode resOther = mapper.readTree(initOther);
+        assertThat(resOther.get("result").get("protocolVersion").asText()).isEqualTo("2025-06-18");
+        assertThat(server.supportsStructuredContent()).isTrue();
+    }
+
+    @Test
+    @DisplayName("outputSchema in tools/list sent only for 2025-06-18 or newer")
+    void testToolsListOutputSchemaNegotiation() throws Exception {
+        // 1. With 2024-11-05, no outputSchema anywhere
+        server.setProtocolVersion("2024-11-05");
+        JsonNode list2024 = mapper.readTree(server.handleMessage("""
+                {"jsonrpc":"2.0","id":20,"method":"tools/list"}
+                """));
+        JsonNode tools2024 = list2024.get("result").get("tools");
+        for (JsonNode t : tools2024) {
+            assertThat(t.has("outputSchema")).isFalse();
+        }
+
+        // 2. With 2025-06-18, outputSchema is present on jdogo_decode and jdogo_compute
+        server.setProtocolVersion("2025-06-18");
+        JsonNode list2025 = mapper.readTree(server.handleMessage("""
+                {"jsonrpc":"2.0","id":21,"method":"tools/list"}
+                """));
+        JsonNode tools2025 = list2025.get("result").get("tools");
+        JsonNode decodeTool = null;
+        JsonNode computeTool = null;
+        for (JsonNode t : tools2025) {
+            if ("jdogo_decode".equals(t.get("name").asText())) decodeTool = t;
+            if ("jdogo_compute".equals(t.get("name").asText())) computeTool = t;
+        }
+        assertThat(decodeTool).isNotNull();
+        assertThat(decodeTool.has("outputSchema")).isTrue();
+        // MCP 2025-06-18: every outputSchema is an object schema
+        assertThat(decodeTool.get("outputSchema").get("type").asText()).isEqualTo("object");
+        assertThat(decodeTool.get("outputSchema").get("required").get(0).asText()).isEqualTo("value");
+        assertThat(computeTool).isNotNull();
+        assertThat(computeTool.has("outputSchema")).isTrue();
+        assertThat(computeTool.get("outputSchema").get("type").asText()).isEqualTo("object");
+    }
+
+    @Test
+    @DisplayName("structuredContent in tools/call matches original JSON for 2025-06-18 and is absent for 2024-11-05")
+    void testStructuredContentInToolCalls() throws Exception {
+        String rows = "[{\"city\":\"Cairo\",\"qty\":3,\"open\":true},{\"city\":\"Lima\",\"qty\":5,\"open\":false}]";
+        String doc = "@city,qty,open\nCairo,3,true\nLima,5,false";
+
+        // 1. With 2025-06-18: structuredContent is included and equals original JSON
+        server.setProtocolVersion("2025-06-18");
+        String call2025Req = String.format("""
+                {
+                  "jsonrpc": "2.0",
+                  "id": 30,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "jdogo_decode",
+                    "arguments": {
+                      "jdogo": %s
+                    }
+                  }
+                }
+                """, mapper.writeValueAsString(doc));
+
+        JsonNode resp2025 = mapper.readTree(server.handleMessage(call2025Req));
+        JsonNode result2025 = resp2025.get("result");
+        assertThat(result2025.has("structuredContent")).isTrue();
+        // structuredContent must be an object (MCP 2025-06-18); the decoded list sits under "value", unchanged
+        assertThat(result2025.get("structuredContent").isObject()).isTrue();
+        assertThat(result2025.get("structuredContent").get("value")).isEqualTo(mapper.readTree(rows));
+        assertThat(result2025.get("content").get(0).get("text").asText()).isEqualTo(mapper.writeValueAsString(mapper.readTree(rows)));
+
+        // Compute tool also sends structuredContent
+        String computeReq = String.format("""
+                {
+                  "jsonrpc": "2.0",
+                  "id": 31,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "jdogo_compute",
+                    "arguments": {
+                      "expression": "sum(qty)",
+                      "json": %s
+                    }
+                  }
+                }
+                """, mapper.writeValueAsString(rows));
+        JsonNode comp2025 = mapper.readTree(server.handleMessage(computeReq));
+        JsonNode compRes = comp2025.get("result");
+        assertThat(compRes.has("structuredContent")).isTrue();
+        assertThat(compRes.get("structuredContent").isObject()).isTrue();
+        assertThat(compRes.get("structuredContent").get("ok").asBoolean()).isTrue();
+        assertThat(compRes.get("structuredContent").get("value").asDouble()).isEqualTo(8.0);
+
+        // 2. With 2024-11-05: NO structuredContent, byte-identical to legacy behavior
+        server.setProtocolVersion("2024-11-05");
+        JsonNode resp2024 = mapper.readTree(server.handleMessage(call2025Req));
+        JsonNode result2024 = resp2024.get("result");
+        assertThat(result2024.has("structuredContent")).isFalse();
+        assertThat(result2024.get("content").get(0).get("text").asText()).isEqualTo(mapper.writeValueAsString(mapper.readTree(rows)));
+    }
 }

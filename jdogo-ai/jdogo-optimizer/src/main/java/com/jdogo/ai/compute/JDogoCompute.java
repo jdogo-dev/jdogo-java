@@ -898,6 +898,8 @@ public final class JDogoCompute {
         return getPathValues(row, aggPath);
     }
 
+    public static final int MAX_DATASET_ROWS = 1_000_000;
+
     public static ComputeResult runCompute(String expr, Object data) {
         if (expr != null && expr.length() > 2000) {
             return ComputeResult.failure("Parse error: Expression too long");
@@ -909,6 +911,10 @@ public final class JDogoCompute {
             rows = List.of(m);
         } else {
             return ComputeResult.failure("Data must be a list of records");
+        }
+
+        if (rows.size() > MAX_DATASET_ROWS) {
+            return ComputeResult.failure("Dataset exceeds maximum limit of 1,000,000 rows");
         }
 
         Query query;

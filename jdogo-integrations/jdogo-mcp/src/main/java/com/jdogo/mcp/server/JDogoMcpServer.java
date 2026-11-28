@@ -25,10 +25,21 @@ import java.util.*;
  */
 public class JDogoMcpServer {
 
+    public static final String PROTOCOL_VERSION_2025_06_18 = "2025-06-18";
+    public static final String PROTOCOL_VERSION_2025_03_26 = "2025-03-26";
+    public static final String PROTOCOL_VERSION_2024_11_05 = "2024-11-05";
+
+    private static final Set<String> SUPPORTED_PROTOCOL_VERSIONS = Set.of(
+            PROTOCOL_VERSION_2025_06_18,
+            PROTOCOL_VERSION_2025_03_26,
+            PROTOCOL_VERSION_2024_11_05
+    );
+
     private final ObjectMapper mapper;
     private final ContextStore contextStore;
     private final ContextEngine contextEngine;
     private final JDogoOptimizer optimizer;
+    private String negotiatedProtocolVersion = PROTOCOL_VERSION_2024_11_05;
 
     public JDogoMcpServer() {
         this(new InMemoryContextStore());
@@ -43,6 +54,18 @@ public class JDogoMcpServer {
 
     public ContextStore getContextStore() {
         return contextStore;
+    }
+
+    public String getProtocolVersion() {
+        return negotiatedProtocolVersion;
+    }
+
+    public void setProtocolVersion(String version) {
+        this.negotiatedProtocolVersion = version != null ? version : PROTOCOL_VERSION_2024_11_05;
+    }
+
+    public boolean supportsStructuredContent() {
+        return negotiatedProtocolVersion != null && negotiatedProtocolVersion.compareTo(PROTOCOL_VERSION_2025_06_18) >= 0;
     }
 
     /**
@@ -82,8 +105,17 @@ public class JDogoMcpServer {
     }
 
     private JsonNode handleInitialize(JsonNode id, JsonNode params) {
+        String clientVersion = params != null && params.has("protocolVersion")
+                ? params.get("protocolVersion").asText()
+                : "";
+        if (SUPPORTED_PROTOCOL_VERSIONS.contains(clientVersion)) {
+            this.negotiatedProtocolVersion = clientVersion;
+        } else {
+            this.negotiatedProtocolVersion = PROTOCOL_VERSION_2025_06_18;
+        }
+
         ObjectNode res = mapper.createObjectNode();
-        res.put("protocolVersion", "2024-11-05");
+        res.put("protocolVersion", this.negotiatedProtocolVersion);
         
         ObjectNode serverInfo = res.putObject("serverInfo");
         serverInfo.put("name", "jdogo-mcp-server");
@@ -144,6 +176,10 @@ public class JDogoMcpServer {
     }
 
     private static void addTool(ArrayNode tools, String name, String description, String[][] props, String... required) {
+        addTool(tools, name, description, null, props, required);
+    }
+
+    private static void addTool(ArrayNode tools, String name, String description, JsonNode outputSchema, String[][] props, String... required) {
         ObjectNode tool = tools.addObject();
         tool.put("name", name);
         tool.put("description", description);
@@ -153,11 +189,15 @@ public class JDogoMcpServer {
         for (String[] prop : props) p.putObject(prop[0]).put("type", "string").put("description", prop[1]);
         ArrayNode req = schema.putArray("required");
         for (String r : required) req.add(r);
+        if (outputSchema != null) {
+            tool.set("outputSchema", outputSchema);
+        }
     }
 
     private JsonNode handleListTools(JsonNode id) {
         ObjectNode res = mapper.createObjectNode();
         ArrayNode tools = res.putArray("tools");
+        boolean structured = supportsStructuredContent();
 
         // 1. jdogo_diff
         ObjectNode toolDiff = tools.addObject();
@@ -202,19 +242,41 @@ public class JDogoMcpServer {
         tokenSchema.putArray("required").add("text");
 
         // 5. jdogo_decode
+        ObjectNode decodeOutput = null;
+        if (structured) {
+            // MCP requires structuredContent to be an object, so the decoded value (often a list) goes under "value"
+            decodeOutput = mapper.createObjectNode();
+            decodeOutput.put("type", "object");
+            decodeOutput.putObject("properties").putObject("value")
+                    .put("description", "The decoded JSON value: object, list, string, number, boolean or null");
+            decodeOutput.putArray("required").add("value");
+        }
         addTool(tools, "jdogo_decode", "Decode a JDogo document (or plain JSON) back into JSON, exactly.",
-                new String[][] {{"jdogo", "JDogo document"}}, "jdogo");
+                decodeOutput, new String[][] {{"jdogo", "JDogo document"}}, "jdogo");
+
         // 6. jdogo_prompt
         addTool(tools, "jdogo_prompt", "Build the prompt JDogo sends to a model: a short instruction, the data in JDogo, and the question.",
                 new String[][] {{"question", "The question about the data"}, {"json", "The data as a JSON string"}}, "question", "json");
+
         // 7. jdogo_schema_card
         addTool(tools, "jdogo_schema_card", "Summarise a table as a schema card (columns, types, ranges, example values) instead of sending its rows.",
                 new String[][] {{"json", "A JSON array of objects"}}, "json");
+
         // 8. jdogo_compute
+        ObjectNode computeOutput = null;
+        if (structured) {
+            computeOutput = mapper.createObjectNode();
+            computeOutput.put("type", "object");
+            ObjectNode p = computeOutput.putObject("properties");
+            p.putObject("ok").put("type", "boolean").put("description", "Whether the computation succeeded");
+            p.putObject("value").put("description", "Computed result value (number, boolean, or string)");
+            p.putObject("error").put("type", "string").put("description", "Error message if computation failed");
+            computeOutput.putArray("required").add("ok");
+        }
         addTool(tools, "jdogo_compute",
                 "Compute an exact answer over a table locally, from a query such as 'count where status = \"open\"', "
                         + "'sum(total) where region in [\"EU\"]' or 'avg(price)'. Use it for counts and totals instead of reading rows.",
-                new String[][] {{"expression", "The query"}, {"json", "A JSON array of objects"}}, "expression", "json");
+                computeOutput, new String[][] {{"expression", "The query"}, {"json", "A JSON array of objects"}}, "expression", "json");
 
         return createSuccessResponse(id, res);
     }
@@ -225,72 +287,112 @@ public class JDogoMcpServer {
         }
         String toolName = params.get("name").asText();
         JsonNode args = params.get("arguments");
+        if (args == null || args.isNull()) args = mapper.createObjectNode();
+        if (!args.isObject()) {
+            return createErrorResponse(id, -32602, "arguments must be an object for tool " + toolName);
+        }
 
         ObjectNode content = mapper.createObjectNode();
         content.put("type", "text");
+        JsonNode structuredContent = null;
 
-        switch (toolName) {
-            case "jdogo_diff" -> {
-                String baseWire = args.get("base_snapshot").asText();
-                String targetJson = args.get("target_json").asText();
-                ContextSnapshot base = ContextSnapshot.fromWireFormat(baseWire);
-                Map<String, Object> targetMap = mapper.readValue(targetJson, Map.class);
-                ContextDelta delta = contextEngine.diff(base, targetMap);
-                int tokens = ModelTokenizer.countTokens(delta.toWireFormat(), EncodingType.O200K_BASE);
-                content.put("text", delta.toWireFormat() + "\n# Tokens (o200k_base): " + tokens);
+        try {
+            switch (toolName) {
+                case "jdogo_diff" -> {
+                    String baseWire = arg(args, toolName, "base_snapshot");
+                    String targetJson = arg(args, toolName, "target_json");
+                    ContextSnapshot base = ContextSnapshot.fromWireFormat(baseWire);
+                    Map<String, Object> targetMap = mapper.readValue(targetJson, Map.class);
+                    ContextDelta delta = contextEngine.diff(base, targetMap);
+                    int tokens = ModelTokenizer.countTokens(delta.toWireFormat(), EncodingType.O200K_BASE);
+                    content.put("text", delta.toWireFormat() + "\n# Tokens (o200k_base): " + tokens);
+                }
+                case "jdogo_patch" -> {
+                    String baseWire = arg(args, toolName, "base_snapshot");
+                    String deltaWire = arg(args, toolName, "delta_wire");
+                    ContextSnapshot base = ContextSnapshot.fromWireFormat(baseWire);
+                    ContextDelta delta = ContextDelta.fromWireFormat(deltaWire);
+                    ContextSnapshot patched = contextEngine.apply(base, delta);
+                    content.put("text", patched.toWireFormat());
+                }
+                case "jdogo_compress" -> {
+                    String json = arg(args, toolName, "json");
+                    Object parsed = mapper.readValue(json, Object.class);
+                    OptimizedPayload opt = optimizer.optimize(parsed);
+                    content.put("text", opt.content() + "\n# Saved: " + String.format(Locale.US, "%.1f%%", opt.tokenReductionPercent()));
+                }
+                case "jdogo_tokens" -> {
+                    String text = arg(args, toolName, "text");
+                    String enc = args.has("encoding") ? arg(args, toolName, "encoding") : "o200k_base";
+                    EncodingType encodingType = "cl100k_base".equalsIgnoreCase(enc) ? EncodingType.CL100K_BASE : EncodingType.O200K_BASE;
+                    int count = ModelTokenizer.countTokens(text, encodingType);
+                    content.put("text", String.valueOf(count));
+                }
+                case "jdogo_decode" -> {
+                    Object decoded = com.jdogo.core.doc.DocCodec.decode(arg(args, toolName, "jdogo"));
+                    content.put("text", mapper.writeValueAsString(decoded));
+                    if (supportsStructuredContent()) {
+                        ObjectNode wrapped = mapper.createObjectNode();
+                        wrapped.set("value", mapper.valueToTree(decoded));
+                        structuredContent = wrapped;
+                    }
+                }
+                case "jdogo_prompt" -> {
+                    Object data = mapper.readValue(arg(args, toolName, "json"), Object.class);
+                    content.put("text", com.jdogo.ai.JDogoAI.formatQueryPrompt(arg(args, toolName, "question"), data));
+                }
+                case "jdogo_schema_card" -> {
+                    Object data = mapper.readValue(arg(args, toolName, "json"), Object.class);
+                    content.put("text", com.jdogo.ai.compute.JDogoCompute.generateSchemaCard(data));
+                }
+                case "jdogo_compute" -> {
+                    Object data = mapper.readValue(arg(args, toolName, "json"), Object.class);
+                    com.jdogo.ai.compute.JDogoCompute.ComputeResult r =
+                            com.jdogo.ai.compute.JDogoCompute.runCompute(arg(args, toolName, "expression"), data);
+                    ObjectNode out = mapper.createObjectNode();
+                    out.put("ok", r.ok());
+                    out.set("value", mapper.valueToTree(r.value()));
+                    if (r.error() != null) out.put("error", r.error());
+                    content.put("text", mapper.writeValueAsString(out));
+                    if (supportsStructuredContent()) {
+                        structuredContent = out;
+                    }
+                }
+                default -> {
+                    return createErrorResponse(id, -32602, "Unknown tool: " + toolName);
+                }
             }
-            case "jdogo_patch" -> {
-                String baseWire = args.get("base_snapshot").asText();
-                String deltaWire = args.get("delta_wire").asText();
-                ContextSnapshot base = ContextSnapshot.fromWireFormat(baseWire);
-                ContextDelta delta = ContextDelta.fromWireFormat(deltaWire);
-                ContextSnapshot patched = contextEngine.apply(base, delta);
-                content.put("text", patched.toWireFormat());
-            }
-            case "jdogo_compress" -> {
-                String json = args.get("json").asText();
-                Object parsed = mapper.readValue(json, Object.class);
-                OptimizedPayload opt = optimizer.optimize(parsed);
-                content.put("text", opt.content() + "\n# Saved: " + String.format(Locale.US, "%.1f%%", opt.tokenReductionPercent()));
-            }
-            case "jdogo_tokens" -> {
-                String text = args.get("text").asText();
-                String enc = args.has("encoding") ? args.get("encoding").asText() : "o200k_base";
-                EncodingType encodingType = "cl100k_base".equalsIgnoreCase(enc) ? EncodingType.CL100K_BASE : EncodingType.O200K_BASE;
-                int count = ModelTokenizer.countTokens(text, encodingType);
-                content.put("text", String.valueOf(count));
-            }
-            case "jdogo_decode" -> {
-                Object decoded = com.jdogo.core.doc.DocCodec.decode(args.get("jdogo").asText());
-                content.put("text", mapper.writeValueAsString(decoded));
-            }
-            case "jdogo_prompt" -> {
-                Object data = mapper.readValue(args.get("json").asText(), Object.class);
-                content.put("text", com.jdogo.ai.JDogoAI.formatQueryPrompt(args.get("question").asText(), data));
-            }
-            case "jdogo_schema_card" -> {
-                Object data = mapper.readValue(args.get("json").asText(), Object.class);
-                content.put("text", com.jdogo.ai.compute.JDogoCompute.generateSchemaCard(data));
-            }
-            case "jdogo_compute" -> {
-                Object data = mapper.readValue(args.get("json").asText(), Object.class);
-                com.jdogo.ai.compute.JDogoCompute.ComputeResult r =
-                        com.jdogo.ai.compute.JDogoCompute.runCompute(args.get("expression").asText(), data);
-                ObjectNode out = mapper.createObjectNode();
-                out.put("ok", r.ok());
-                out.set("value", mapper.valueToTree(r.value()));
-                if (r.error() != null) out.put("error", r.error());
-                content.put("text", mapper.writeValueAsString(out));
-            }
-            default -> {
-                return createErrorResponse(id, -32601, "Unknown tool: " + toolName);
-            }
+        } catch (InvalidArgument e) {
+            return createErrorResponse(id, -32602, e.getMessage());
+        } catch (Exception e) {
+            // The tool ran and failed (bad JSON, a snapshot that fails its hash check...): report it as a tool
+            // result so the agent sees the reason and can correct its call, as the MCP spec recommends.
+            ObjectNode res = mapper.createObjectNode();
+            res.putArray("content").addObject().put("type", "text")
+                    .put("text", "Error in " + toolName + ": " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            res.put("isError", true);
+            return createSuccessResponse(id, res);
         }
 
         ObjectNode res = mapper.createObjectNode();
         ArrayNode contentArr = res.putArray("content");
         contentArr.add(content);
+        if (supportsStructuredContent() && structuredContent != null) {
+            res.set("structuredContent", structuredContent);
+        }
         return createSuccessResponse(id, res);
+    }
+
+    /** A missing or mistyped tool argument: answered with JSON-RPC -32602 (invalid params). */
+    private static final class InvalidArgument extends RuntimeException {
+        InvalidArgument(String message) { super(message); }
+    }
+
+    private static String arg(JsonNode args, String tool, String name) {
+        JsonNode v = args.get(name);
+        if (v == null || v.isNull()) throw new InvalidArgument("Missing required argument '" + name + "' for tool " + tool);
+        if (!v.isTextual()) throw new InvalidArgument("Argument '" + name + "' for tool " + tool + " must be a string");
+        return v.asText();
     }
 
     /**
