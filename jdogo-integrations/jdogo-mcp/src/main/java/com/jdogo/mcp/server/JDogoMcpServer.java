@@ -49,7 +49,8 @@ public class JDogoMcpServer {
         this.mapper = new ObjectMapper();
         this.contextStore = contextStore != null ? contextStore : new InMemoryContextStore();
         this.contextEngine = new ContextEngine();
-        this.optimizer = JDogoOptimizer.builder().build();
+        // jdogo_compress promises a JDogo document, so it is the only format; the receipt still measures JSON.
+        this.optimizer = JDogoOptimizer.builder().formats(com.jdogo.api.FormatMode.COMPACT).build();
     }
 
     public ContextStore getContextStore() {
@@ -319,7 +320,16 @@ public class JDogoMcpServer {
                     String json = arg(args, toolName, "json");
                     Object parsed = mapper.readValue(json, Object.class);
                     OptimizedPayload opt = optimizer.optimize(parsed);
-                    content.put("text", opt.content() + "\n# Saved: " + String.format(Locale.US, "%.1f%%", opt.tokenReductionPercent()));
+                    Map<String, Object> r = opt.receipt();
+                    int instruction = (int) r.get("instructionTokens");
+                    int total = opt.tokenCount() + instruction;
+                    String note = total < opt.baselineTokenCount()
+                            ? String.format(Locale.US, "saves %d (%.1f%%)", opt.baselineTokenCount() - total,
+                                (opt.baselineTokenCount() - total) * 100.0 / Math.max(1, opt.baselineTokenCount()))
+                            : "JSON is cheaper for data this small";
+                    content.put("text", opt.content() + String.format(Locale.US,
+                            "%n# Tokens (o200k_base): JDogo %d + instruction %d = %d, JSON %d; %s",
+                            opt.tokenCount(), instruction, total, opt.baselineTokenCount(), note));
                 }
                 case "jdogo_tokens" -> {
                     String text = arg(args, toolName, "text");

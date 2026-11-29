@@ -129,6 +129,8 @@ class JDogoMcpServerTest {
         JsonNode compNode = mapper.readTree(compResp);
         String compText = compNode.get("result").get("content").get(0).get("text").asText();
         assertThat(compText).contains("1,Alice");
+        // Two rows: still JDogo, as the tool promises, but the footer says JSON is cheaper.
+        assertThat(compText).contains("# Tokens (o200k_base): JDogo").contains("JSON is cheaper for data this small");
 
         // 3. Call jdogo_tokens
         String tokenReq = """
