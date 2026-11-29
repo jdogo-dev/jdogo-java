@@ -463,10 +463,22 @@ public class JDogoCli {
 
     private static int executeMcp(String[] args, PrintStream out, PrintStream err) throws Exception {
         if (args.length > 1 && (args[1].equals("-h") || args[1].equals("--help") || args[1].equals("help"))) {
-            out.println("JDogo MCP Server - Model Context Protocol stdio server for AI agents");
-            out.println("Usage: jdogo mcp [start]");
-            out.println("Exposes JDogo state serialization, diffing, atomic patching, and compression to Claude Desktop & Cursor.");
+            out.println("JDogo MCP Server & Optimization Proxy");
+            out.println("Usage:");
+            out.println("  jdogo mcp [start]              Start Model Context Protocol (MCP) stdio server for Claude/Cursor");
+            out.println("  jdogo mcp proxy [options] -- <server command> [args...]");
+            out.println("                                 Transparently proxy and optimize any MCP server's tool outputs");
             return 0;
+        }
+        if (args.length > 1 && args[1].equals("proxy")) {
+            String[] proxyArgs = Arrays.copyOfRange(args, 2, args.length);
+            for (String a : proxyArgs) {
+                if ("-h".equals(a) || "--help".equals(a) || "help".equals(a)) {
+                    com.jdogo.mcp.proxy.McpProxy.printProxyHelp(out);
+                    return 0;
+                }
+            }
+            return com.jdogo.mcp.proxy.McpProxy.runCli(proxyArgs, System.in, System.out, err);
         }
         com.jdogo.mcp.server.JDogoMcpServer server = new com.jdogo.mcp.server.JDogoMcpServer();
         server.startStdioServer(System.in, System.out);
@@ -487,6 +499,7 @@ public class JDogoCli {
         out.println("  validate <file|->               Validate structure and column alignment of JDogo document");
         out.println("  benchmark <file|->              Benchmark encode/decode throughput and footprint");
         out.println("  mcp [start]                     Start Model Context Protocol (MCP) stdio server for Claude/Cursor");
+        out.println("  mcp proxy [options] -- <cmd...> Transparently proxy and optimize another MCP server");
         out.println("  cost <file|-> --price-in USD --price-out USD [--calls N] [--cache-hit 0..1] ...");
         out.println("                                  Estimate the monthly bill: JSON vs JDogo AUTO (prices per 1M tokens)");
         out.println("  help, -h, --help                Show this help message");
