@@ -17,8 +17,8 @@
 
     <properties>
         <!-- Compiled against Spring Boot 3.3; works with any Boot 3.x (Spring Framework 6.x) application. -->
-        <spring-boot.version>3.3.1</spring-boot.version>
-        <spring.version>6.1.10</spring.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring.version>7.1.0</spring.version>
     </properties>
 
     <dependencies>
@@ -77,7 +77,7 @@
         <dependency>
             <groupId>jakarta.servlet</groupId>
             <artifactId>jakarta.servlet-api</artifactId>
-            <version>6.0.0</version>
+            <version>6.1.0</version>
             <scope>test</scope>
         </dependency>
         <dependency>
