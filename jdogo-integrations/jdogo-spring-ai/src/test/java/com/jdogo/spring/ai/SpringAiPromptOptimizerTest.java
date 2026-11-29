@@ -18,7 +18,7 @@ public class SpringAiPromptOptimizerTest {
 
         List<SearchResult> results = List.of(
                 new SearchResult("Spring AI Docs", "https://docs.spring.io/ai", 0.95f),
-                new SearchResult("JDogo GitHub", "https://github.com/khaledmos3ad/jdogo", 0.98f)
+                new SearchResult("JDogo GitHub", "https://github.com/jdogo-dev/jdogo", 0.98f)
         );
 
         String promptContext = optimizer.optimizeContextForPrompt(results);
