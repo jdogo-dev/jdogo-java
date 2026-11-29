@@ -16,7 +16,7 @@ class ValueVectorsTest {
     @SuppressWarnings("unchecked")
     void sharedValueVectors() throws Exception {
         // The file is indented JSON, so reading it is itself a whitespace test
-        Map<String, Object> v = (Map<String, Object>) DocCodec.decode(Files.readString(Path.of("../value_vectors.json")));
+        Map<String, Object> v = (Map<String, Object>) DocCodec.decode(Files.readString(Path.of("../spec/fixtures/value_vectors.json")));
         for (Map<String, Object> c : (List<Map<String, Object>>) v.get("standalone")) {
             String name = (String) c.get("name");
             assertThat(DocCodec.encodeValue(c.get("value"))).as(name).isEqualTo(c.get("standalone"));

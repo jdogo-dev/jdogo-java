@@ -20,7 +20,7 @@ class ReadVectorsTest {
     @SuppressWarnings("unchecked")
     void sharedReadVectors() throws Exception {
         JDogoMapper mapper = JDogoCoreMapper.create();
-        Map<String, Object> v = (Map<String, Object>) DocCodec.decode(Files.readString(Path.of("../../read_vectors.json")));
+        Map<String, Object> v = (Map<String, Object>) DocCodec.decode(Files.readString(Path.of("../../spec/fixtures/read_vectors.json")));
         for (Map<String, Object> c : (List<Map<String, Object>>) v.get("cases")) {
             String name = (String) c.get("name"), text = (String) c.get("text");
             if ("error".equals(c.get("expected"))) {
