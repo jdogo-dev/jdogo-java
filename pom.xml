@@ -4,7 +4,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.jdogo</groupId>
+    <groupId>dev.jdogo</groupId>
     <artifactId>jdogo-parent</artifactId>
     <version>2.1.0</version>
     <packaging>pom</packaging>
@@ -79,92 +79,92 @@
         <dependencies>
             <!-- Submodules -->
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-schema</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-schema-jdbc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-compact</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-typed</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-json</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-toon-adapter</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-tokenizer</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-optimizer</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-context-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-context-store</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-context-store-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-jackson</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-cli</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-playground</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-legacy</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jdogo</groupId>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-kotlin</artifactId>
                 <version>${project.version}</version>
             </dependency>
