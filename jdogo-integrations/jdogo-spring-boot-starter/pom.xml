@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>com.jdogo</groupId>
+        <groupId>dev.jdogo</groupId>
         <artifactId>jdogo-parent</artifactId>
         <version>2.1.0</version>
         <relativePath>../../pom.xml</relativePath>
@@ -41,19 +41,19 @@
             <scope>provided</scope>
         </dependency>
         <dependency>
-            <groupId>com.jdogo</groupId>
+            <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-api</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.jdogo</groupId>
+            <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-core</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.jdogo</groupId>
+            <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-compact</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.jdogo</groupId>
+            <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-typed</artifactId>
         </dependency>
         <dependency>

@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>com.jdogo</groupId>
+        <groupId>dev.jdogo</groupId>
         <artifactId>jdogo-parent</artifactId>
         <version>2.1.0</version>
     </parent>
@@ -16,7 +16,7 @@
 
     <dependencies>
         <dependency>
-            <groupId>com.jdogo</groupId>
+            <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-api</artifactId>
         </dependency>
         <dependency>
