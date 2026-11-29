@@ -2,6 +2,9 @@ package com.jdogo.ai.optimizer;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jdogo.api.FormatMode;
+import com.jdogo.api.OptimizationStrategy;
+import com.jdogo.core.doc.DocCodec;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
@@ -9,69 +12,103 @@ import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-public class OptimizerReceiptTest {
+class OptimizerReceiptTest {
 
-    @Test
-    public void testBasicReceipt() {
-        JDogoOptimizer optimizer = JDogoOptimizer.create();
+    private static List<Map<String, Object>> rows(int n) {
         List<Map<String, Object>> data = new ArrayList<>();
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < n; i++) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", i);
             row.put("name", "item_" + i);
             data.add(row);
         }
+        return data;
+    }
 
-        OptimizedPayload payload = optimizer.optimize(data);
-        assertThat(payload).isNotNull();
-        assertThat(payload.content()).isNotEmpty();
-
-        Map<String, Object> receipt = payload.receipt();
-        assertThat(receipt).isNotNull();
-        assertThat(receipt.get("chosen")).isEqualTo("jdogo");
-        assertThat(receipt.get("reason")).isEqualTo("fewest tokens");
-        assertThat((String) receipt.get("tokenizer")).contains("measured");
-
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> candidates = (List<Map<String, Object>>) receipt.get("candidates");
-        assertThat(candidates).hasSize(3);
-
-        assertThat(receipt.get("instructionTokens")).isEqualTo(41);
-        assertThat(((Number) receipt.get("savedTokens")).intValue()).isGreaterThan(0);
-        assertThat(((Number) receipt.get("savedPercent")).doubleValue()).isGreaterThan(0.0);
-        assertThat(receipt.get("fallback")).isNull();
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> candidates(Map<String, Object> receipt) {
+        return (List<Map<String, Object>>) receipt.get("candidates");
     }
 
     @Test
-    public void testVectors() throws Exception {
-        File file = new File("../../optimizer_receipt_vectors.json");
-        if (!file.exists()) {
-            file = new File("../optimizer_receipt_vectors.json");
-        }
-        if (!file.exists()) {
-            file = new File("optimizer_receipt_vectors.json");
-        }
-        assertThat(file.exists()).isTrue();
+    void receiptFieldsAndNetSaving() {
+        OptimizedPayload p = JDogoOptimizer.create().optimize(rows(20));
+        Map<String, Object> r = p.receipt();
+        assertThat(r.keySet()).containsExactly("chosen", "reason", "tokenizer", "candidates", "instructionTokens",
+                "savedTokens", "savedPercent", "fallback", "encodeMs");
+        assertThat(r.get("chosen")).isEqualTo("jdogo");
+        assertThat(r.get("reason")).isEqualTo(JDogoOptimizer.REASON_FEWEST);
+        assertThat(r.get("tokenizer")).isEqualTo("o200k_base (measured)");
+        assertThat(candidates(r)).extracting(c -> c.get("format")).containsExactly("jdogo", "json");
+        int jd = (int) candidates(r).get(0).get("tokens"), js = (int) candidates(r).get(1).get("tokens");
+        assertThat(r.get("savedTokens")).isEqualTo(js - jd - (int) r.get("instructionTokens"));
+        assertThat((int) r.get("instructionTokens")).isPositive();
+        assertThat(r.get("fallback")).isNull();
+    }
 
-        ObjectMapper mapper = new ObjectMapper();
-        Map<String, Object> json = mapper.readValue(file, new TypeReference<>() {});
+    @Test
+    void instructionCanCostMoreThanJdogoSaves() {
+        List<Map<String, Object>> data = List.of(Map.of("a", 1), Map.of("a", 3), Map.of("a", 5));
+        OptimizedPayload p = JDogoOptimizer.create().optimize(data);
+        assertThat(p.receipt().get("chosen")).isEqualTo("json");
+        assertThat(p.receipt().get("reason")).isEqualTo(JDogoOptimizer.REASON_INSTRUCTION);
+        assertThat(p.format()).isEqualTo(FormatMode.JSON);
+    }
+
+    @Test
+    void toonIsDroppedWhenItLosesColumns() {
+        List<Object> uneven = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            uneven.add(Map.of("a", 1));
+            uneven.add(new LinkedHashMap<>(Map.of("b", 2)));
+            uneven.add(Map.of("a", 4, "d", List.of(1)));
+        }
+        OptimizedPayload p = JDogoOptimizer.builder()
+                .formats(FormatMode.COMPACT, FormatMode.TOON, FormatMode.JSON).build().optimize(uneven);
+        assertThat(candidates(p.receipt())).extracting(c -> c.get("format")).doesNotContain("toon");
+        assertThat(DocCodec.encode(DocCodec.decode(p.content()))).isEqualTo(DocCodec.encode(uneven));
+    }
+
+    @Test
+    void aSingleRequestedFormatIsStillUsed() {
+        // The playground's compact endpoint asks for one format and must get it, whatever it costs.
+        OptimizedPayload p = JDogoOptimizer.builder().formats(FormatMode.COMPACT)
+                .strategy(OptimizationStrategy.BALANCED).build().optimize(List.of(Map.of("a", 1)));
+        assertThat(p.format()).isEqualTo(FormatMode.COMPACT);
+    }
+
+    @Test
+    void nullIsMeasuredNotInvented() {
+        OptimizedPayload p = JDogoOptimizer.create().optimize(null);
+        assertThat(p.content()).isEqualTo("null");
+        assertThat(candidates(p.receipt())).allSatisfy(c -> assertThat((int) c.get("tokens")).isPositive());
+    }
+
+    @Test
+    void sharedVectors() throws Exception {
+        File file = new File("../../optimizer_receipt_vectors.json");
+        assertThat(file).exists();
+        Map<String, Object> json = new ObjectMapper().readValue(file, new TypeReference<>() {});
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> cases = (List<Map<String, Object>>) json.get("cases");
-        assertThat(cases).isNotEmpty();
+        assertThat(cases).hasSizeGreaterThan(10);
 
         JDogoOptimizer optimizer = JDogoOptimizer.create();
-
         for (Map<String, Object> c : cases) {
             String name = (String) c.get("name");
             Object data = c.get("data");
-            String expChosen = (String) c.get("expected_chosen");
-            String expReason = (String) c.get("expected_reason");
+            OptimizedPayload p = optimizer.optimize(data);
+            Map<String, Object> r = p.receipt();
+            assertThat(DocCodec.encode(DocCodec.decode(p.content()))).as("round trip of " + name)
+                    .isEqualTo(DocCodec.encode(data));
+            assertThat(r.get("chosen")).as("chosen on " + name).isEqualTo(c.get("expected_chosen"));
+            assertThat(r.get("reason")).as("reason on " + name).isEqualTo(c.get("expected_reason"));
 
-            OptimizedPayload result = optimizer.optimize(data);
-            Map<String, Object> receipt = result.receipt();
-            assertThat(receipt).as("receipt for " + name).isNotNull();
-            assertThat((String) receipt.get("chosen")).as("chosen on " + name).isEqualTo(expChosen);
-            assertThat((String) receipt.get("reason")).as("reason on " + name).isEqualTo(expReason);
+            @SuppressWarnings("unchecked")
+            Map<String, Integer> t = (Map<String, Integer>) c.get("tokens_o200k");
+            assertThat(candidates(r)).extracting(x -> x.get("tokens")).as("tokens on " + name)
+                    .containsExactly(t.get("jdogo"), t.get("json"));
+            assertThat(r.get("instructionTokens")).as("instruction on " + name).isEqualTo(t.get("instruction"));
         }
     }
 }
