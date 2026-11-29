@@ -10,8 +10,8 @@
     <packaging>pom</packaging>
 
     <name>JDogo Parent</name>
-    <description>JDogo 2.0 - Schema-aware serialization and AI context exchange ecosystem</description>
-    <url>https://github.com/khaledmos3ad/jdogo</url>
+    <description>JDogo for Java: a compact, lossless text format for structured data, about half the tokens of JSON for language models</description>
+    <url>https://jdogo.dev</url>
 
     <licenses>
         <license>
@@ -34,15 +34,15 @@
     </developers>
 
     <scm>
-        <connection>scm:git:git://github.com/khaledmos3ad/jdogo.git</connection>
-        <developerConnection>scm:git:ssh://github.com:khaledmos3ad/jdogo.git</developerConnection>
-        <url>https://github.com/khaledmos3ad/jdogo</url>
+        <connection>scm:git:https://github.com/jdogo-dev/jdogo-java.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/jdogo-dev/jdogo-java.git</developerConnection>
+        <url>https://github.com/jdogo-dev/jdogo-java</url>
         <tag>HEAD</tag>
     </scm>
 
     <issueManagement>
         <system>GitHub Issues</system>
-        <url>https://github.com/khaledmos3ad/jdogo/issues</url>
+        <url>https://github.com/jdogo-dev/jdogo-java/issues</url>
     </issueManagement>
 
     <modules>
@@ -55,10 +55,7 @@
         <module>jdogo-context</module>
         <module>jdogo-integrations</module>
         <module>jdogo-legacy</module>
-        <module>jdogo-benchmarks</module>
-        <module>jdogo-examples</module>
         <module>jdogo-cli</module>
-        <module>jdogo-playground</module>
     </modules>
 
     <properties>
@@ -155,11 +152,6 @@
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-playground</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-legacy</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -246,4 +238,47 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- mvn -P release deploy: signs every artifact and publishes to Maven Central (central.sonatype.com).
+             Needs the "central" server credentials in settings.xml and a GPG key; the Jenkinsfile provides both. -->
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.7</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                        <configuration>
+                            <gpgArguments>
+                                <arg>--pinentry-mode</arg>
+                                <arg>loopback</arg>
+                            </gpgArguments>
+                        </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.7.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>true</autoPublish>
+                            <waitUntil>published</waitUntil>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

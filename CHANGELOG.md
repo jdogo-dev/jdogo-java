@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to the Java implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec); the website and playground in [jdogo](https://github.com/jdogo-dev/jdogo).
+
+## [Unreleased]
+
+## [2.1.0] - 2026-11-29
+Implements spec 2.1. Maven coordinates are now `dev.jdogo` (were `com.jdogo`); Java package names are unchanged.
+- `JDogoOptimizer`: JDogo is charged its text plus the model's instruction and chosen only when that is cheaper; a format is offered only if it decodes back to the input; receipts with the same fields and reasons as Python and TypeScript.
+- `JDogoAI.ask()` returns the expression, the rows it used and an independent check; `JDogoCompute.runCompute(expr, data, true)` and `verifyResult`.
+- MCP: protocol negotiation with `structuredContent` and `outputSchema`; `jdogo mcp proxy` rewrites large JSON tool results into JDogo byte-exactly and losslessly; `jdogo_compress` reports tokens against JSON with the instruction.
+- Reading: text is read as 1.x only when it carries a 1.x marker; a leading byte-order mark is ignored; whitespace between values is ignored, as in JSON. NaN and Infinity are written as `null`; numbers like `1e999` are rejected.
+- `JDogoMapper` and the Spring Boot starter read and write 2.x documents; the starter is a real Boot 3 auto-configuration.
+- Context sync (experimental): values keep their types, signatures are required by `verifySignature`, Redis `clear()` no longer flushes the whole database.
+
+## [2.0.0] - 2026-11-19
+The 2.x document format.
