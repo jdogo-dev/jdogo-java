@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class ContextWireTest {
 
-    private static final Path VECTORS = Path.of("../../context_vectors.json");
+    private static final Path VECTORS = Path.of("../../spec/fixtures/context_vectors.json");
     private static final byte[] KEY = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8);
     private final ContextEngine engine = new ContextEngine();
 

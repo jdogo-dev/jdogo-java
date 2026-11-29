@@ -86,7 +86,7 @@ class OptimizerReceiptTest {
 
     @Test
     void sharedVectors() throws Exception {
-        File file = new File("../../optimizer_receipt_vectors.json");
+        File file = new File("../../spec/fixtures/optimizer_receipt_vectors.json");
         assertThat(file).exists();
         Map<String, Object> json = new ObjectMapper().readValue(file, new TypeReference<>() {});
         @SuppressWarnings("unchecked")

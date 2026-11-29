@@ -40,7 +40,7 @@ class NumberVectorsTest {
     @Test
     @SuppressWarnings("unchecked")
     void sharedNumberVectors() throws Exception {
-        Map<String, Object> v = (Map<String, Object>) DocCodec.decode(Files.readString(Path.of("../number_vectors.json")));
+        Map<String, Object> v = (Map<String, Object>) DocCodec.decode(Files.readString(Path.of("../spec/fixtures/number_vectors.json")));
         for (Map<String, Object> c : (List<Map<String, Object>>) v.get("encode")) {
             assertThat(DocCodec.encode(special(c.get("value")))).as((String) c.get("name")).isEqualTo(c.get("expected"));
         }
