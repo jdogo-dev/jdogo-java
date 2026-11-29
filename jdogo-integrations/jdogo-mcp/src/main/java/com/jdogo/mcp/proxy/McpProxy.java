@@ -1,5 +1,6 @@
 package com.jdogo.mcp.proxy;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -10,6 +11,10 @@ import com.jdogo.ai.tokenizer.ModelTokenizer;
 import com.jdogo.core.doc.DocCodec;
 
 import java.io.*;
+import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,7 +27,10 @@ import java.util.concurrent.TimeUnit;
  */
 public class McpProxy {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    // Decimals as BigDecimal: a double would round long decimals before the lossless check could see it.
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS);
 
     public record IdKey(boolean isNumber, String rawText) {
         public static IdKey fromNode(JsonNode node) {
@@ -166,6 +174,9 @@ public class McpProxy {
             }
 
             if (root == null || !root.isObject()) return line;
+            // A server-to-client request (it has a method) can reuse an id the client chose; only
+            // responses can answer a pending tools/call.
+            if (root.has("method")) return line;
 
             JsonNode idNode = root.get("id");
             IdKey idKey = IdKey.fromNode(idNode);
@@ -215,6 +226,10 @@ public class McpProxy {
                     continue;
                 }
 
+                if (block.path("_meta").has("jdogo")) {
+                    continue; // the server already set _meta.jdogo; never overwrite it
+                }
+
                 JsonNode textNode = block.get("text");
                 if (textNode == null || !textNode.isTextual()) {
                     continue;
@@ -256,11 +271,10 @@ public class McpProxy {
                     continue;
                 }
 
-                // 2. Check that the text is lossless: DocCodec.encode(DocCodec.decode(jdogo)) must equal DocCodec.encode(value)
+                // 2. Lossless: decoding the JDogo must give exactly the values of the original JSON text
+                // (numbers compared as decimals, so 1.0 and 1 are equal but 1.2345678901234567891 is kept).
                 try {
-                    Object decoded = DocCodec.decode(jdogo);
-                    String reencoded = DocCodec.encode(decoded);
-                    if (!reencoded.equals(jdogo)) {
+                    if (!sameValue(value, DocCodec.decode(jdogo))) {
                         continue;
                     }
                 } catch (Exception e) {
@@ -318,6 +332,125 @@ public class McpProxy {
         }
     }
 
+    /** Same JSON value: numbers equal as decimals, objects with the same keys in the same order. */
+    static boolean sameValue(Object a, Object b) {
+        if (a == null || b == null) return a == b;
+        if (a instanceof Number x && b instanceof Number y) {
+            return new BigDecimal(x.toString()).compareTo(new BigDecimal(y.toString())) == 0;
+        }
+        if (a instanceof Map<?, ?> x && b instanceof Map<?, ?> y) {
+            if (x.size() != y.size()) return false;
+            Iterator<? extends Map.Entry<?, ?>> i = x.entrySet().iterator(), j = y.entrySet().iterator();
+            while (i.hasNext()) {
+                Map.Entry<?, ?> p = i.next(), q = j.next();
+                if (!Objects.equals(p.getKey(), q.getKey()) || !sameValue(p.getValue(), q.getValue())) return false;
+            }
+            return true;
+        }
+        if (a instanceof List<?> x && b instanceof List<?> y) {
+            if (x.size() != y.size()) return false;
+            for (int k = 0; k < x.size(); k++) if (!sameValue(x.get(k), y.get(k))) return false;
+            return true;
+        }
+        return a.equals(b);
+    }
+
+    /**
+     * Splits a byte stream into messages at the byte '\n' only, keeping every byte (including a
+     * '\r' before the '\n', a bare '\r' inside a message, and invalid UTF-8) exactly as received.
+     */
+    static final class MessageReader {
+        private final InputStream in;
+        private final byte[] buf = new byte[65536];
+        private int pos, len;
+
+        MessageReader(InputStream in) {
+            this.in = in;
+        }
+
+        /** The next message with its line terminator, or the bytes left at end of stream; null when done. */
+        byte[] next() throws IOException {
+            ByteArrayOutputStream msg = null;
+            while (true) {
+                if (pos == len) {
+                    len = in.read(buf);
+                    pos = 0;
+                    if (len <= 0) {
+                        len = 0;
+                        return msg == null || msg.size() == 0 ? null : msg.toByteArray();
+                    }
+                }
+                int nl = -1;
+                for (int k = pos; k < len; k++) {
+                    if (buf[k] == '\n') { nl = k; break; }
+                }
+                int end = nl < 0 ? len : nl + 1;
+                if (nl >= 0 && msg == null) {
+                    byte[] out = Arrays.copyOfRange(buf, pos, end);
+                    pos = end;
+                    return out;
+                }
+                if (msg == null) msg = new ByteArrayOutputStream(Math.max(256, (end - pos) * 2));
+                msg.write(buf, pos, end - pos);
+                pos = end;
+                if (nl >= 0) return msg.toByteArray();
+            }
+        }
+    }
+
+    /** Length of the line terminator at the end of a message: 2 for CRLF, 1 for LF, 0 for none. */
+    static int terminatorLength(byte[] m) {
+        int n = m.length;
+        if (n > 0 && m[n - 1] == '\n') return n > 1 && m[n - 2] == '\r' ? 2 : 1;
+        return 0;
+    }
+
+    /** The bytes as text, or null when they are not valid UTF-8 (such a message is never rewritten). */
+    static String strictUtf8(byte[] b, int len) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(b, 0, len)).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    private static boolean contains(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int k = 0; k < needle.length; k++) if (hay[i + k] != needle[k]) continue outer;
+            return true;
+        }
+        return false;
+    }
+
+    private static final byte[] TOOLS_CALL = "tools/call".getBytes(StandardCharsets.UTF_8);
+
+    /**
+     * One server-to-client message, as bytes: the original bytes unless a tools/call result was
+     * rewritten, in which case the rewritten JSON followed by the original line terminator.
+     */
+    public static byte[] rewriteServerMessage(ProxyState state, byte[] message) {
+        int term = terminatorLength(message);
+        String text = strictUtf8(message, message.length - term);
+        if (text == null) return message;
+        String out = rewriteServerLine(state, text);
+        if (out == text) return message; // rewriteServerLine returns its argument when nothing changed
+        byte[] body = out.getBytes(StandardCharsets.UTF_8);
+        byte[] result = Arrays.copyOf(body, body.length + term);
+        System.arraycopy(message, message.length - term, result, body.length, term);
+        return result;
+    }
+
+    /** Notes a client-to-server message; the message itself is always forwarded as received. */
+    public static void trackClientMessage(ProxyState state, byte[] message) {
+        if (!contains(message, TOOLS_CALL)) return;
+        String text = strictUtf8(message, message.length - terminatorLength(message));
+        if (text != null) trackClientLine(state, text);
+    }
+
     /**
      * Executes the proxy loop connecting client streams with the spawned child server process.
      */
@@ -349,13 +482,12 @@ public class McpProxy {
         // Relay Client In -> Child Out (Thread 1)
         Thread stdinThread = new Thread(() -> {
             try {
-                BufferedReader reader = new BufferedReader(new InputStreamReader(clientIn, StandardCharsets.UTF_8));
+                MessageReader reader = new MessageReader(clientIn);
                 OutputStream childIn = child.getOutputStream();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    trackClientLine(state, line);
-                    byte[] bytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
-                    childIn.write(bytes);
+                byte[] msg;
+                while ((msg = reader.next()) != null) {
+                    trackClientMessage(state, msg);
+                    childIn.write(msg);
                     childIn.flush();
                 }
             } catch (IOException ignored) {
@@ -379,13 +511,11 @@ public class McpProxy {
 
         // Relay Child Out -> Client Out (Thread 2)
         try {
-            BufferedReader childReader = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
-            OutputStreamWriter writer = new OutputStreamWriter(clientOut, StandardCharsets.UTF_8);
-            String line;
-            while ((line = childReader.readLine()) != null) {
-                String processedLine = rewriteServerLine(state, line);
-                writer.write(processedLine + "\n");
-                writer.flush();
+            MessageReader childReader = new MessageReader(child.getInputStream());
+            byte[] msg;
+            while ((msg = childReader.next()) != null) {
+                clientOut.write(rewriteServerMessage(state, msg));
+                clientOut.flush();
             }
         } catch (IOException ignored) {}
 
@@ -403,6 +533,7 @@ public class McpProxy {
      */
     public static void printReport(ProxyState state, PrintStream err) {
         err.println("=== JDogo MCP Proxy Report ===");
+        err.println("Token columns cover the rewritten blocks only; other results passed through unchanged.");
         err.printf(Locale.US, "%-22s | %8s | %10s | %12s | %15s | %12s | %8s%n",
                 "Tool", "Calls", "Rewritten", "JSON Tokens", "JDogo + Instr", "Saved Tokens", "Saved %");
         err.println("-----------------------+----------+------------+--------------+-----------------+--------------+---------");

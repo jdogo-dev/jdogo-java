@@ -70,8 +70,10 @@ class McpProxyProcessTest {
         assertThat(nl).isGreaterThan(0);
         String jdogoPart = text.substring(nl + 1);
         Object decoded = DocCodec.decode(jdogoPart);
-        String decodedJson = MAPPER.writeValueAsString(decoded);
-        assertThat(MAPPER.readTree(decodedJson)).isEqualTo(MAPPER.readTree(FakeMcpServer.createLargeJson(50)));
+        // Same values; numbers compared as decimals (the spec lets writers use 89 or 89.0)
+        Object original = new ObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .readValue(FakeMcpServer.createLargeJson(50), Object.class);
+        assertThat(McpProxy.sameValue(original, decoded)).isTrue();
 
         // 4. tools/call small_array -> left untouched
         clientWriter.println("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"small_array\",\"arguments\":{}}}");

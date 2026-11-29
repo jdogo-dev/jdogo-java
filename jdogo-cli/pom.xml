@@ -75,6 +75,9 @@
                 <artifactId>maven-jar-plugin</artifactId>
                 <version>3.3.0</version>
                 <configuration>
+                    <!-- Always rebuild: otherwise, without `clean`, this jar is the previous shaded jar and
+                         shading keeps the old copies of classes from changed dependencies. -->
+                    <forceCreation>true</forceCreation>
                     <archive>
                         <manifest>
                             <mainClass>com.jdogo.cli.JDogoCli</mainClass>
