@@ -15,7 +15,7 @@
     <description>Idiomatic Kotlin extension functions and reified type helpers for JDogo 2.0</description>
 
     <properties>
-        <kotlin.version>1.9.22</kotlin.version>
+        <kotlin.version>2.4.21</kotlin.version>
     </properties>
 
     <dependencies>
