@@ -61,17 +61,14 @@ p.receipt();   // chosen format, reason, measured o200k tokens, tokens saved aft
 
 | Artifact | What |
 |---|---|
-| `jdogo-core` | The codec (`DocCodec`), streaming reader and writer, columnar reader, object binding |
-| `jdogo-optimizer` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer`, cost estimates |
-| `jdogo-tokenizer` | o200k and cl100k token counts |
-| `jdogo-compact`, `jdogo-typed`, `jdogo-json` | Formats and bridges for the `JDogoMapper` API |
+| `jdogo-core` | The codec (`DocCodec`), streaming reader and writer, columnar reader, object binding, schemas, and the compact, typed and JSON codecs |
+| `jdogo-ai` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer`, cost estimates, o200k and cl100k token counts (add `com.knuddels:jtokkit` for exact counts; otherwise they are estimated) |
 | `jdogo-spring-boot-starter` | `application/jdogo` content negotiation for Spring MVC |
-| `jdogo-spring-ai` | Spring AI prompt and tool-result helpers |
-| `jdogo-jackson`, `jdogo-kotlin` | Jackson tree codec, Kotlin extensions |
+| `jdogo-jackson`, `jdogo-kotlin` | Jackson tree codec, Kotlin extensions (Kotlin 2.0+) |
 | `jdogo-mcp` | MCP server (`jdogo mcp start`) and the MCP proxy (`jdogo mcp proxy`) |
-| `jdogo-context-core`, `jdogo-context-store*` | Context sync (experimental): snapshots, deltas, signed envelopes; memory, SQLite and Redis stores |
-| `jdogo-schema`, `jdogo-schema-jdbc` | Schema registry with compatibility checks |
+| `jdogo-context`, `jdogo-context-redis` | Context sync (experimental): snapshots, deltas, signed envelopes; in-memory and Redis stores |
 | `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `gbnf`, `mcp` |
+| `jdogo-bom` | Import it to keep all JDogo modules on the same version |
 
 ## Compatibility
 

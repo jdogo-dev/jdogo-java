@@ -96,6 +96,21 @@
                         </manifestEntries>
                     </archive>
                 </configuration>
+                <executions>
+                    <!-- Maven Central requires a -javadoc.jar for every jar. Javadoc cannot read Kotlin, so this
+                         one holds a page that points to the sources jar (Central accepts this for non-Java code). -->
+                    <execution>
+                        <id>javadoc-jar</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                        <configuration>
+                            <classifier>javadoc</classifier>
+                            <classesDirectory>${project.basedir}/src/javadoc</classesDirectory>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
