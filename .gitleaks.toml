@@ -11,6 +11,6 @@ paths = ['''(^|/)target/''', '''(^|/)spec/fixtures/''', '''(^|/)\.idea/''']
 description = "Fixed HMAC test keys in the context-envelope tests (test vectors, not credentials)"
 targetRules = ["generic-api-key"]
 paths = [
-  '''(^|/)jdogo-context-core/src/test/java/com/jdogo/context/core/ContextWireTest\.java$''',
+  '''(^|/)jdogo-context/src/test/java/com/jdogo/context/core/ContextWireTest\.java$''',
   '''(^|/)tests/context\.test\.js$''',
 ]
