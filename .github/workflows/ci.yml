@@ -21,6 +21,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         java: [17, 21]
+        # macOS runners are scarce: a second macOS job often waits 15 minutes and is
+        # cancelled without running. Ubuntu covers JDK 21; macOS covers the baseline.
+        exclude:
+          - os: macos-latest
+            java: 21
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
