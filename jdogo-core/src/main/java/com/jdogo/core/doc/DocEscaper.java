@@ -213,6 +213,26 @@ public final class DocEscaper {
         }
     }
 
+    public static void appendDouble(StringBuilder sb, double d) {
+        if (Double.isNaN(d) || Double.isInfinite(d)) {
+            sb.append("null");
+            return;
+        }
+        if (d == 0.0) {
+            sb.append(Double.toString(d));
+            return;
+        }
+        String s = Double.toString(d);
+        if (s.startsWith("0.")) {
+            sb.append(s, 1, s.length());
+        } else if (s.startsWith("-0.")) {
+            sb.append('-');
+            sb.append(s, 2, s.length());
+        } else {
+            sb.append(s);
+        }
+    }
+
     private static void appendTrimmed(StringBuilder sb, String s) {
         if (s.startsWith("0.")) {
             sb.append(s, 1, s.length());
