@@ -8,16 +8,47 @@
         <groupId>dev.jdogo</groupId>
         <artifactId>jdogo-parent</artifactId>
         <version>2.1.0</version>
+        <relativePath>../pom.xml</relativePath>
     </parent>
 
     <artifactId>jdogo-context</artifactId>
-    <packaging>pom</packaging>
-    <name>JDogo Context Aggregator</name>
+    <name>JDogo Context</name>
+    <description>Cross-language distributed multi-agent context synchronization, state diffing, and signed envelopes</description>
 
-    <modules>
-        <module>jdogo-context-core</module>
-        <module>jdogo-context-store</module>
-        <module>jdogo-context-store-redis</module>
-        <module>jdogo-context-store-sqlite</module>
-    </modules>
+    <dependencies>
+        <dependency>
+            <groupId>dev.jdogo</groupId>
+            <artifactId>jdogo-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <Automatic-Module-Name>dev.jdogo.context</Automatic-Module-Name>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

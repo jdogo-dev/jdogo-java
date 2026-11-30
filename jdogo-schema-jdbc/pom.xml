@@ -8,16 +8,21 @@
         <groupId>dev.jdogo</groupId>
         <artifactId>jdogo-parent</artifactId>
         <version>2.1.0</version>
+        <relativePath>../pom.xml</relativePath>
     </parent>
 
     <artifactId>jdogo-schema-jdbc</artifactId>
     <name>JDogo Schema JDBC</name>
     <description>Persistent JDBC-backed Schema Registry with version history and automatic DDL</description>
 
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-schema</artifactId>
+            <artifactId>jdogo-core</artifactId>
         </dependency>
         <dependency>
             <groupId>org.slf4j</groupId>

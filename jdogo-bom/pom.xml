@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>dev.jdogo</groupId>
+        <artifactId>jdogo-parent</artifactId>
+        <version>2.1.0</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>jdogo-bom</artifactId>
+    <packaging>pom</packaging>
+
+    <name>JDogo BOM</name>
+    <description>JDogo Bill of Materials (BOM) to align versions across all JDogo modules</description>
+    <url>https://jdogo.dev</url>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-ai</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-context</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-context-redis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-mcp</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-spring-boot-starter</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-jackson</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-kotlin</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-cli</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

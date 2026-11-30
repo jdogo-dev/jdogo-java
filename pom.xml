@@ -46,15 +46,19 @@
     </issueManagement>
 
     <modules>
-        <module>jdogo-api</module>
+        <module>jdogo-bom</module>
         <module>jdogo-core</module>
-        <module>jdogo-schema</module>
-        <module>jdogo-schema-jdbc</module>
-        <module>jdogo-formats</module>
         <module>jdogo-ai</module>
         <module>jdogo-context</module>
-        <module>jdogo-integrations</module>
+        <module>jdogo-context-redis</module>
+        <module>jdogo-mcp</module>
+        <module>jdogo-spring-boot-starter</module>
+        <module>jdogo-jackson</module>
+        <module>jdogo-kotlin</module>
         <module>jdogo-cli</module>
+        <module>jdogo-schema-jdbc</module>
+        <module>jdogo-context-store-sqlite</module>
+        <module>jdogo-observability</module>
     </modules>
 
     <properties>
@@ -75,62 +79,32 @@
             <!-- Submodules -->
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-api</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-schema</artifactId>
+                <artifactId>jdogo-ai</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-schema-jdbc</artifactId>
+                <artifactId>jdogo-context</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-compact</artifactId>
+                <artifactId>jdogo-context-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-typed</artifactId>
+                <artifactId>jdogo-mcp</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-json</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-tokenizer</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-optimizer</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-context-core</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-context-store</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-context-store-redis</artifactId>
+                <artifactId>jdogo-spring-boot-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -140,12 +114,27 @@
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-kotlin</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-cli</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-kotlin</artifactId>
+                <artifactId>jdogo-schema-jdbc</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-context-store-sqlite</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.jdogo</groupId>
+                <artifactId>jdogo-observability</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
@@ -179,6 +168,15 @@
     </dependencyManagement>
 
     <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.2</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
