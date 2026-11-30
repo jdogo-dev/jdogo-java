@@ -34,10 +34,6 @@
         </dependency>
         <dependency>
             <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-toon-adapter</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-tokenizer</artifactId>
         </dependency>
         <dependency>

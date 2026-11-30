@@ -4,6 +4,5 @@ public enum FormatMode {
     COMPACT,
     TYPED,
     ADAPTIVE,
-    JSON,
-    TOON
+    JSON
 }

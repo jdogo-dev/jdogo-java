@@ -279,17 +279,10 @@ public class JDogoCli {
         int iterations = Math.min(1000, Math.max(50, 100_000 / Math.max(1, rows)));
 
         boolean doJson = compareArg.contains("json");
-        boolean doToon = compareArg.contains("toon");
         boolean doJdogo = compareArg.contains("jdogo");
 
         JDogoMapper jsonCompactMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.JSON).build());
         JDogoMapper jdogoMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.COMPACT).build());
-        JDogoMapper toonMapper = null;
-        if (doToon) {
-            try {
-                toonMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.TOON).build());
-            } catch (Exception ignored) {}
-        }
 
         out.println("=== JDogo Serialization & Deserialization Benchmark ===");
         out.println("=== JDogo 2.1 Multi-Format Competitive Benchmark ===");
@@ -331,30 +324,7 @@ public class JDogoCli {
             }
         }
 
-        // 2. TOON
-        if (doToon && toonMapper != null) {
-            try {
-                String toonEnc = toonMapper.encode(data);
-                int toonBytes = toonEnc.getBytes(StandardCharsets.UTF_8).length;
-                int toonTokens = com.jdogo.ai.tokenizer.ModelTokenizer.countTokensForModel(toonEnc, tokenizerArg).tokenCount();
-
-                long t0 = System.nanoTime();
-                for (int i = 0; i < iterations; i++) toonMapper.encode(data);
-                long encNs = System.nanoTime() - t0;
-                double encRps = ((double) rows * iterations) / (encNs / 1_000_000_000.0);
-
-                out.printf("%-18s | %-12d | %-14s | %,-18.0f | %-18s%n",
-                        "TOON", toonTokens, String.format("%,d B", toonBytes), encRps, "N/A");
-                if (reportArg != null) {
-                    reportSb.append(String.format(Locale.US, "| TOON | %,d | %,d B | %,.0f rec/s | N/A |\n",
-                            toonTokens, toonBytes, encRps));
-                }
-            } catch (Exception e) {
-                out.printf("%-18s | Error: %s%n", "TOON", e.getMessage());
-            }
-        }
-
-        // 3. JDogo
+        // 2. JDogo
         if (doJdogo) {
             String jdogoEnc = DocCodec.encodeOptimized(data);
             int jdogoBytes = jdogoEnc.getBytes(StandardCharsets.UTF_8).length;

@@ -64,8 +64,7 @@ class OptimizerReceiptTest {
             uneven.add(Map.of("a", 4, "d", List.of(1)));
         }
         OptimizedPayload p = JDogoOptimizer.builder()
-                .formats(FormatMode.COMPACT, FormatMode.TOON, FormatMode.JSON).build().optimize(uneven);
-        assertThat(candidates(p.receipt())).extracting(c -> c.get("format")).doesNotContain("toon");
+                .formats(FormatMode.COMPACT, FormatMode.JSON).build().optimize(uneven);
         assertThat(DocCodec.encode(DocCodec.decode(p.content()))).isEqualTo(DocCodec.encode(uneven));
     }
 

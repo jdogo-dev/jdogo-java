@@ -64,7 +64,7 @@ p.receipt();   // chosen format, reason, measured o200k tokens, tokens saved aft
 | `jdogo-core` | The codec (`DocCodec`), streaming reader and writer, columnar reader, object binding |
 | `jdogo-optimizer` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer`, cost estimates |
 | `jdogo-tokenizer` | o200k and cl100k token counts |
-| `jdogo-compact`, `jdogo-typed`, `jdogo-json`, `jdogo-toon-adapter`, `jdogo-arrow` | Formats and bridges for the `JDogoMapper` API |
+| `jdogo-compact`, `jdogo-typed`, `jdogo-json` | Formats and bridges for the `JDogoMapper` API |
 | `jdogo-spring-boot-starter` | `application/jdogo` content negotiation for Spring MVC |
 | `jdogo-spring-ai` | Spring AI prompt and tool-result helpers |
 | `jdogo-jackson`, `jdogo-kotlin` | Jackson tree codec, Kotlin extensions |
@@ -72,7 +72,6 @@ p.receipt();   // chosen format, reason, measured o200k tokens, tokens saved aft
 | `jdogo-context-core`, `jdogo-context-store*` | Context sync (experimental): snapshots, deltas, signed envelopes; memory, SQLite and Redis stores |
 | `jdogo-schema`, `jdogo-schema-jdbc` | Schema registry with compatibility checks |
 | `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `gbnf`, `mcp` |
-| `jdogo-legacy` | Reads JDogo 1.x text |
 
 ## Compatibility
 
