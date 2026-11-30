@@ -39,10 +39,5 @@ public enum OptimizationMode {
     /**
      * Forces minified compact JSON.
      */
-    FORCE_JSON,
-
-    /**
-     * Optional benchmark/comparison adapter for TOON.
-     */
-    FORCE_TOON
+    FORCE_JSON
 }

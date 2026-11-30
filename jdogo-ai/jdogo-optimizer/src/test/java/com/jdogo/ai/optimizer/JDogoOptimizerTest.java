@@ -17,7 +17,7 @@ public class JDogoOptimizerTest {
     @Test
     public void testOptimizerSelectsCompactForTabularData() {
         JDogoOptimizer optimizer = JDogoOptimizer.builder()
-                .formats(FormatMode.JSON, FormatMode.COMPACT, FormatMode.TOON)
+                .formats(FormatMode.JSON, FormatMode.COMPACT)
                 .strategy(OptimizationStrategy.MINIMUM_TOKENS)
                 .build();
 

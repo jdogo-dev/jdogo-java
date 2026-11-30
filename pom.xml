@@ -54,7 +54,6 @@
         <module>jdogo-ai</module>
         <module>jdogo-context</module>
         <module>jdogo-integrations</module>
-        <module>jdogo-legacy</module>
         <module>jdogo-cli</module>
     </modules>
 
@@ -111,11 +110,6 @@
             </dependency>
             <dependency>
                 <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-toon-adapter</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-tokenizer</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -147,11 +141,6 @@
             <dependency>
                 <groupId>dev.jdogo</groupId>
                 <artifactId>jdogo-cli</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>dev.jdogo</groupId>
-                <artifactId>jdogo-legacy</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

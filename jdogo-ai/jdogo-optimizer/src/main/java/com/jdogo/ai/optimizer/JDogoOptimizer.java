@@ -32,7 +32,7 @@ public class JDogoOptimizer {
     public static final String REASON_NO_LOSSLESS = "no other format round-trips";
 
     /** Candidates are always tried and listed in this order, so ties resolve the same way everywhere. */
-    private static final List<FormatMode> ORDER = List.of(FormatMode.COMPACT, FormatMode.TYPED, FormatMode.TOON,
+    private static final List<FormatMode> ORDER = List.of(FormatMode.COMPACT, FormatMode.TYPED,
             FormatMode.ADAPTIVE, FormatMode.JSON);
 
     private final List<FormatMode> allowedFormats;
@@ -206,7 +206,6 @@ public class JDogoOptimizer {
         return switch (mode) {
             case COMPACT, ADAPTIVE -> "jdogo";
             case TYPED -> "jdogo-typed";
-            case TOON -> "toon";
             case JSON -> "json";
         };
     }
@@ -232,7 +231,7 @@ public class JDogoOptimizer {
         private boolean strictLossless = true;
         private int tokenBudget = -1;
 
-        /** Formats to try. The default is JDogo and JSON; add {@link FormatMode#TOON} to compare it too. */
+        /** Formats to try. The default is JDogo and JSON. */
         public Builder formats(FormatMode... modes) {
             this.formats.clear();
             this.formats.addAll(Arrays.asList(modes));

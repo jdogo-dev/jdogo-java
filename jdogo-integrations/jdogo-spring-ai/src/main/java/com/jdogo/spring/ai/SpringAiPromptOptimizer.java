@@ -27,8 +27,6 @@ public class SpringAiPromptOptimizer {
         if (includeFormatPreamble) {
             if (payload.format() == FormatMode.COMPACT) {
                 sb.append("[Data format: JDogo. A line starting with @ names the fields; each line after it is one row of values, in that order.]\n");
-            } else if (payload.format() == FormatMode.TOON) {
-                sb.append("[Data Format: TOON ([count]{fields}:\\nrow)]\n");
             }
         }
         sb.append(payload.content());

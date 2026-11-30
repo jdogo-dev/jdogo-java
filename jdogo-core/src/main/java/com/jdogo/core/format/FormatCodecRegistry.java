@@ -34,7 +34,6 @@ public final class FormatCodecRegistry {
             case COMPACT -> "com.jdogo.format.compact.CompactFormatCodec";
             case TYPED -> "com.jdogo.format.typed.TypedFormatCodec";
             case JSON -> "com.jdogo.format.json.JsonFormatCodec";
-            case TOON -> "com.jdogo.format.toon.ToonFormatCodec";
             case ADAPTIVE -> "com.jdogo.ai.optimizer.AdaptiveFormatCodec";
         };
         try {

@@ -419,9 +419,6 @@ public final class JDogoAI {
         return DocCodec.decode(rawPayload);
     }
 
-    public static final String TOON_INSTRUCTION =
-            "The following data is formatted in TOON format.";
-
     private static final JDogoMapper JSON_MAPPER = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.JSON).build());
     private static final JDogoMapper COMPACT_MAPPER = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.COMPACT).build());
 
@@ -483,40 +480,7 @@ public final class JDogoAI {
             );
         }
 
-        // 3. Forced TOON mode
-        if (options.mode() == OptimizationMode.FORCE_TOON) {
-            try {
-                long t0 = System.nanoTime();
-                JDogoMapper toonMapper = JDogoCoreMapper.create(JDogoConfig.builder().formatMode(FormatMode.TOON).build());
-                String toonPayload = toonMapper.encode(data);
-                long latencyNs = System.nanoTime() - t0;
-                String instr = options.includeFormatInstructions() ? TOON_INSTRUCTION : "";
-                int instrTokens = instr.isEmpty() ? 0 : ModelTokenizer.countTokensForModel(instr, options.model()).tokenCount();
-                int rawTokens = ModelTokenizer.countTokensForModel(toonPayload, options.model()).tokenCount();
-                int netTokens = baseTokens - (rawTokens + instrTokens);
-                double netSavingsPct = baseTokens > 0 ? (netTokens / (double) baseTokens) * 100.0 : 0.0;
-                String finalPayload = instr.isEmpty() ? toonPayload : instr + "\n\n" + toonPayload;
-
-                return new OptimizationResult(
-                        FormatMode.TOON,
-                        finalPayload,
-                        baseBytes,
-                        finalPayload.getBytes(StandardCharsets.UTF_8).length,
-                        baseTokens,
-                        rawTokens,
-                        instrTokens,
-                        netTokens,
-                        netSavingsPct,
-                        jsonTokenRes.method(),
-                        latencyNs,
-                        "Forced TOON format"
-                );
-            } catch (Exception e) {
-                return fallbackJson(jsonPayload, baseTokens, baseBytes, jsonTokenRes, "TOON encoding failed: " + e.getMessage());
-            }
-        }
-
-        // 4. Candidate Evaluation for JDogo
+        // 3. Candidate Evaluation for JDogo
         Map<String, OptimizationResult.CandidateMetric> candidateMetrics = new LinkedHashMap<>();
         long startNs = System.nanoTime();
 

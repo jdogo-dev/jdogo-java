@@ -5,4 +5,12 @@ useDefault = true
 
 [[allowlists]]
 description = "Build output and the spec fixtures (test data, no credentials)"
-paths = ['''(^|/)target/''', '''^spec/''', '''(^|/)\.idea/''']
+paths = ['''(^|/)target/''', '''(^|/)spec/fixtures/''', '''(^|/)\.idea/''']
+
+[[allowlists]]
+description = "Fixed HMAC test keys in the context-envelope tests (test vectors, not credentials)"
+targetRules = ["generic-api-key"]
+paths = [
+  '''(^|/)jdogo-context-core/src/test/java/com/jdogo/context/core/ContextWireTest\.java$''',
+  '''(^|/)tests/context\.test\.js$''',
+]
