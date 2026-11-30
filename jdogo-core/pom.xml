@@ -16,14 +16,6 @@
 
     <dependencies>
         <dependency>
-            <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-api</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-schema</artifactId>
-        </dependency>
-        <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
         </dependency>
@@ -38,4 +30,20 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <Automatic-Module-Name>dev.jdogo.core</Automatic-Module-Name>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

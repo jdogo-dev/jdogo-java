@@ -8,6 +8,7 @@
         <groupId>dev.jdogo</groupId>
         <artifactId>jdogo-parent</artifactId>
         <version>2.1.0</version>
+        <relativePath>../pom.xml</relativePath>
     </parent>
 
     <artifactId>jdogo-cli</artifactId>
@@ -23,27 +24,11 @@
         </dependency>
         <dependency>
             <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-schema</artifactId>
+            <artifactId>jdogo-ai</artifactId>
         </dependency>
         <dependency>
             <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-compact</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-typed</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-json</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-optimizer</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.jdogo</groupId>
-            <artifactId>jdogo-context-core</artifactId>
+            <artifactId>jdogo-context</artifactId>
         </dependency>
         <dependency>
             <groupId>dev.jdogo</groupId>
@@ -82,6 +67,9 @@
                         <manifest>
                             <mainClass>com.jdogo.cli.JDogoCli</mainClass>
                         </manifest>
+                        <manifestEntries>
+                            <Automatic-Module-Name>dev.jdogo.cli</Automatic-Module-Name>
+                        </manifestEntries>
                     </archive>
                 </configuration>
             </plugin>
