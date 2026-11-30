@@ -2032,8 +2032,7 @@ public final class DocCodec {
         if (v instanceof Long l) { sb.append(l.longValue()); return; }
         if (v instanceof Double d) {
             // NaN and Infinity are not JSON numbers: written as null, as JSON.stringify and pandas do
-            if (d.isNaN() || d.isInfinite()) { sb.append("null"); return; }
-            sb.append(d.toString());
+            DocEscaper.appendDouble(sb, d);
             return;
         }
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
@@ -2049,9 +2048,7 @@ public final class DocCodec {
             sb.append('[');
             for (int i = 0; i < arr.length; i++) {
                 if (i > 0) sb.append(',');
-                double d = arr[i];
-                if (Double.isNaN(d) || Double.isInfinite(d)) sb.append("null");
-                else sb.append(d);
+                DocEscaper.appendDouble(sb, arr[i]);
             }
             sb.append(']');
             return;
