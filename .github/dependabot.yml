@@ -12,6 +12,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # jdogo-kotlin targets Kotlin 2.0 (compiler, language, API and kotlin-stdlib 2.0.21) so that
+      # Kotlin 2.0+ projects can use it; a newer kotlin-stdlib would be forced on every Kotlin user.
+      - dependency-name: "org.jetbrains.kotlin:*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       maven:
         patterns: ["*"]

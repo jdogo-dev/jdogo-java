@@ -76,6 +76,12 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- Exact o200k/cl100k token counts. Optional in jdogo-ai (estimates without it); the CLI and MCP include it. -->
+            <dependency>
+                <groupId>com.knuddels</groupId>
+                <artifactId>jtokkit</artifactId>
+                <version>1.1.0</version>
+            </dependency>
             <!-- Submodules -->
             <dependency>
                 <groupId>dev.jdogo</groupId>
@@ -259,6 +265,12 @@
                         <extensions>true</extensions>
                         <configuration>
                             <publishingServerId>central</publishingServerId>
+                            <!-- Not published in 2.1.0. maven.deploy.skip does not apply: this plugin replaces the deploy step. -->
+                            <excludeArtifacts>
+                                <artifact>jdogo-context-store-sqlite</artifact>
+                                <artifact>jdogo-schema-jdbc</artifact>
+                                <artifact>jdogo-observability</artifact>
+                            </excludeArtifacts>
                             <autoPublish>true</autoPublish>
                             <waitUntil>published</waitUntil>
                         </configuration>

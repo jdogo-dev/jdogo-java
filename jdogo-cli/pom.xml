@@ -26,6 +26,11 @@
             <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-ai</artifactId>
         </dependency>
+        <!-- jtokkit is optional in jdogo-ai: include it so token counts are measured, not estimated -->
+        <dependency>
+            <groupId>com.knuddels</groupId>
+            <artifactId>jtokkit</artifactId>
+        </dependency>
         <dependency>
             <groupId>dev.jdogo</groupId>
             <artifactId>jdogo-context</artifactId>
