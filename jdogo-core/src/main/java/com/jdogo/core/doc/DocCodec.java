@@ -291,9 +291,40 @@ public final class DocCodec {
      */
     public static String encodeStandard(Object v) {
         checkDepth(v);
-        String res = encodeWith(v, new Opts(false, false, false, false, false, false));
-        if (res != null) return res;
-        return encodeInlineTop(v);
+        return withJavaDoubles(() -> {
+            String res = encodeWith(v, new Opts(false, false, false, false, false, false));
+            if (res != null) return res;
+            return encodeInlineTop(v);
+        });
+    }
+
+    /**
+     * Inline doubles are written as {@link Double#toString(double)} ({@code 0.5}, {@code 1.0E7}) while this is
+     * set, and with the leading zero dropped ({@code .5}, spec rule 5.6) otherwise. The standard and legible
+     * encoders set it: their output is byte-for-byte the Python and TypeScript readable encoders', which spell
+     * doubles like Java's Double.toString. The compact encoder leaves it unset.
+     */
+    private static final ThreadLocal<boolean[]> JAVA_DOUBLES = ThreadLocal.withInitial(() -> new boolean[1]);
+
+    private static String withJavaDoubles(java.util.function.Supplier<String> encode) {
+        boolean[] flag = JAVA_DOUBLES.get();
+        boolean outer = flag[0];
+        flag[0] = true;
+        try {
+            return encode.get();
+        } finally {
+            flag[0] = outer;
+        }
+    }
+
+    private static void appendInlineDouble(StringBuilder sb, double d) {
+        if (JAVA_DOUBLES.get()[0]) {
+            // NaN and Infinity are not JSON numbers: written as null, as JSON.stringify and pandas do
+            if (Double.isNaN(d) || Double.isInfinite(d)) sb.append("null");
+            else sb.append(d);
+        } else {
+            DocEscaper.appendDouble(sb, d);
+        }
     }
 
     /**
@@ -303,9 +334,11 @@ public final class DocCodec {
      */
     public static String encodeLegible(Object v) {
         checkDepth(v);
-        String res = encodeWith(v, new Opts(false, true, false, false, false, true));
-        if (res != null) return res;
-        return encodeInlineTop(v);
+        return withJavaDoubles(() -> {
+            String res = encodeWith(v, new Opts(false, true, false, false, false, true));
+            if (res != null) return res;
+            return encodeInlineTop(v);
+        });
     }
 
     /**
@@ -339,6 +372,10 @@ public final class DocCodec {
 
     private static String encodeLegibleKeys(Object v, String question, boolean denseSparse) {
         checkDepth(v);
+        return withJavaDoubles(() -> encodeLegibleKeysBody(v, question, denseSparse));
+    }
+
+    private static String encodeLegibleKeysBody(Object v, String question, boolean denseSparse) {
         // Try nested headers (col{a,b}, col[]{a,b}) first: for rows that contain objects or lists of
         // objects they remove the repeated inner key names. Keep them only when they are shorter.
         Opts nested = new Opts(true, true, false, false, false, true, true);
@@ -2031,8 +2068,7 @@ public final class DocCodec {
         if (v instanceof Integer i) { sb.append(i.intValue()); return; }
         if (v instanceof Long l) { sb.append(l.longValue()); return; }
         if (v instanceof Double d) {
-            // NaN and Infinity are not JSON numbers: written as null, as JSON.stringify and pandas do
-            DocEscaper.appendDouble(sb, d);
+            appendInlineDouble(sb, d);
             return;
         }
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
@@ -2048,7 +2084,7 @@ public final class DocCodec {
             sb.append('[');
             for (int i = 0; i < arr.length; i++) {
                 if (i > 0) sb.append(',');
-                DocEscaper.appendDouble(sb, arr[i]);
+                appendInlineDouble(sb, arr[i]);
             }
             sb.append(']');
             return;
