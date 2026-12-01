@@ -129,7 +129,7 @@ java -jar jdogo-cli-2.1.0.jar mcp proxy -- <any MCP server command>   # shrink a
 | Artifact | What |
 |---|---|
 | `jdogo-core` | The codec (`DocCodec`), streaming reader and writer, columnar reader, object binding, schemas, and the compact, typed and JSON codecs |
-| `jdogo-ai` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer`, cost estimates, o200k and cl100k token counts (add `com.knuddels:jtokkit` for exact counts; otherwise they are estimated) |
+| `jdogo-ai` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer` (with `onReceipt` for logging and metrics), cost estimates, o200k and cl100k token counts (add `com.knuddels:jtokkit` for exact counts; otherwise they are estimated) |
 | `jdogo-spring-boot-starter` | `application/jdogo` content negotiation for Spring MVC |
 | `jdogo-jackson` | Jackson tree codec |
 | `jdogo-kotlin` | Kotlin extensions (Kotlin 2.0 and newer) |
