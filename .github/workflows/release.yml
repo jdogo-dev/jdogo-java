@@ -40,6 +40,9 @@ jobs:
           server-username: CENTRAL_USERNAME
           server-password: CENTRAL_PASSWORD
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          # setup-java points maven-gpg-plugin at GPG_PASSPHRASE unless told otherwise;
+          # the sign step below passes the passphrase as MAVEN_GPG_PASSPHRASE
+          gpg-passphrase-env-var: MAVEN_GPG_PASSPHRASE
       - name: Check the tag matches pom.xml
         run: |
           POM_VERSION="$(mvn -q -B help:evaluate -Dexpression=project.version -DforceStdout)"
