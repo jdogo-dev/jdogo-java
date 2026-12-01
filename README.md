@@ -43,8 +43,6 @@ Every case, model call and measurement: [jdogo.dev/benchmarks](https://jdogo.dev
 
 ## Install
 
-> **Coming to Maven Central.** The 2.1.0 release is waiting for the `dev.jdogo` namespace to be verified. The coordinates below are final.
-
 Import the BOM once, then add the modules you need without versions:
 
 ```xml
@@ -144,7 +142,7 @@ This library implements **JDogo spec 2.1** and is the reference the shared fixtu
 
 | Language | Package |
 |---|---|
-| Java 17+ | `dev.jdogo:jdogo-core` (Maven Central, coming soon) |
+| Java 17+ | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
 | Python | `pip install jdogo` |
 | TypeScript / JavaScript | `npm install jdogo` |
 
