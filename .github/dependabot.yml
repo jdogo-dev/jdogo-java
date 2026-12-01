@@ -17,6 +17,13 @@ updates:
       # Kotlin 2.0+ projects can use it; a newer kotlin-stdlib would be forced on every Kotlin user.
       - dependency-name: "org.jetbrains.kotlin:*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # jdogo-spring-boot-starter compiles against Spring Boot 3.4 / Spring 6.2 (provided scope), the oldest
+      # versions it supports; users bring their own Spring. Patch updates (security fixes) still come through.
+      # Spring Boot 4 / Spring 7 support is a deliberate change, not a dependency bump.
+      - dependency-name: "org.springframework.boot:*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "org.springframework:*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       maven:
         patterns: ["*"]
