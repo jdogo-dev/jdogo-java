@@ -233,7 +233,7 @@
 
     <profiles>
         <!-- mvn -P release deploy: signs every artifact and publishes to Maven Central (central.sonatype.com).
-             Needs the "central" server credentials in settings.xml and a GPG key; the Jenkinsfile provides both. -->
+             Needs the "central" server credentials in settings.xml and a GPG key; .github/workflows/release.yml provides both. -->
         <profile>
             <id>release</id>
             <build>
