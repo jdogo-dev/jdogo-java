@@ -66,7 +66,59 @@ public class JDogoOptimizer {
         return new Builder();
     }
 
+    private static final List<java.util.function.Consumer<Map<String, Object>>> RECEIPT_LISTENERS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final System.Logger LOG = System.getLogger(JDogoOptimizer.class.getName());
+
+    /**
+     * Calls {@code listener} with the receipt after every {@link #optimize(Object)}, for logging and metrics.
+     * Each listener gets its own copy of the receipt. A listener that throws is logged as a warning and never
+     * breaks {@code optimize}. Close the returned handle to remove the listener.
+     *
+     * <pre>{@code
+     * AutoCloseable stop = JDogoOptimizer.onReceipt(r -> log.info("jdogo {} saved {} tokens", r.get("chosen"), r.get("savedTokens")));
+     * }</pre>
+     */
+    public static AutoCloseable onReceipt(java.util.function.Consumer<Map<String, Object>> listener) {
+        Objects.requireNonNull(listener, "listener");
+        RECEIPT_LISTENERS.add(listener);
+        return () -> RECEIPT_LISTENERS.remove(listener);
+    }
+
     public OptimizedPayload optimize(Object input) {
+        OptimizedPayload payload = optimizeInternal(input);
+        if (!RECEIPT_LISTENERS.isEmpty()) {
+            for (java.util.function.Consumer<Map<String, Object>> listener : RECEIPT_LISTENERS) {
+                try {
+                    listener.accept(deepCopy(payload.receipt()));
+                } catch (RuntimeException e) {
+                    // A monitoring hook must never break the call it observes.
+                    LOG.log(System.Logger.Level.WARNING, "jdogo receipt listener threw", e);
+                }
+            }
+        }
+        return payload;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> deepCopy(Map<String, Object> m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> out.put(k, copyValue(v)));
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object copyValue(Object v) {
+        if (v instanceof Map<?, ?> map) return deepCopy((Map<String, Object>) map);
+        if (v instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object o : list) out.add(copyValue(o));
+            return out;
+        }
+        return v;
+    }
+
+    private OptimizedPayload optimizeInternal(Object input) {
         String tokenizerLabel = encoding.name().toLowerCase(Locale.ROOT) + " (measured)";
 
         // 1. Baseline JSON
