@@ -1,12 +1,7 @@
-// jdogo-java: build, test and (on a release tag, when asked) publish to Maven Central as dev.jdogo.
+// jdogo-java: build and test. Publishing to Maven Central is done by .github/workflows/release.yml on a vX.Y.Z tag.
 //
 // Jenkins runs in Docker with the host's Docker socket, like the other kernel-gate pipelines: each tool
 // runs in its own pinned container against the job's workspace on the host.
-//
-// Credentials (Jenkins > Credentials):
-//   maven-central-token   Username and password: a Central Portal user token (central.sonatype.com)
-//   gpg-signing-key       Secret file: the ASCII-armoured private key that signs the artifacts
-//   gpg-passphrase        Secret text: that key's passphrase
 pipeline {
   agent any
 
@@ -15,10 +10,6 @@ pipeline {
     buildDiscarder(logRotator(numToKeepStr: '20'))
     timeout(time: 60, unit: 'MINUTES')
     timestamps()
-  }
-
-  parameters {
-    booleanParam(name: 'PUBLISH', defaultValue: false, description: 'On a release tag (vX.Y.Z): sign and publish dev.jdogo:* to Maven Central')
   }
 
   environment {
@@ -78,43 +69,6 @@ pipeline {
         '''
         junit allowEmptyResults: true, testResults: '**/target/surefire-reports/*.xml'
         archiveArtifacts artifacts: 'jdogo-cli/target/jdogo-cli-*.jar,jdogo-cli/target/SHA256SUMS', fingerprint: true
-      }
-    }
-
-    stage('Publish to Maven Central') {
-      when {
-        allOf {
-          buildingTag()
-          expression { params.PUBLISH }
-        }
-      }
-      steps {
-        sh '''
-          VERSION="${TAG_NAME#v}"
-          POM_VERSION=$(sed -n 's:.*<version>\\(.*\\)</version>.*:\\1:p' pom.xml | head -1)
-          [ "$POM_VERSION" = "$VERSION" ] || { echo "Tag $TAG_NAME does not match pom.xml version $POM_VERSION"; exit 1; }
-        '''
-        withCredentials([
-          usernamePassword(credentialsId: 'maven-central-token', usernameVariable: 'CENTRAL_USER', passwordVariable: 'CENTRAL_PASS'),
-          file(credentialsId: 'gpg-signing-key', variable: 'GPG_KEY_FILE'),
-          string(credentialsId: 'gpg-passphrase', variable: 'MAVEN_GPG_PASSPHRASE')
-        ]) {
-          sh '''
-            set +x
-            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-              -e CENTRAL_USER -e CENTRAL_PASS -e MAVEN_GPG_PASSPHRASE \
-              -v "$HOST_WORKSPACE":/workspace -v "$SHARED_M2_VOLUME":/tmp/.m2 \
-              -v "$GPG_KEY_FILE":/tmp/signing-key.asc:ro \
-              --entrypoint /bin/sh "$MAVEN_IMAGE" -c '
-                set -e
-                gpg --batch --import /tmp/signing-key.asc
-                mkdir -p /tmp/.m2/repository
-                printf "<settings><servers><server><id>central</id><username>%s</username><password>%s</password></server></servers></settings>" \
-                  "$CENTRAL_USER" "$CENTRAL_PASS" > /tmp/central-settings.xml
-                cd /workspace
-                mvn -B -s /tmp/central-settings.xml -Dmaven.repo.local=/tmp/.m2/repository -P release -DskipTests deploy'
-          '''
-        }
       }
     }
   }
