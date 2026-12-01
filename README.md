@@ -1,61 +1,128 @@
+<p align="center"><a href="https://jdogo.dev"><img src="https://jdogo.dev/assets/readme/hero.svg" alt="The same five records cost 121 tokens as JSON, 83 as TOON and 67 as JDogo" width="100%"></a></p>
+
 # JDogo for Java
 
-[![CI](https://github.com/jdogo-dev/jdogo-java/actions/workflows/ci.yml/badge.svg)](https://github.com/jdogo-dev/jdogo-java/actions/workflows/ci.yml)
-[![Maven Central](https://img.shields.io/maven-central/v/dev.jdogo/jdogo-core.svg)](https://central.sonatype.com/namespace/dev.jdogo)
-[![Spec](https://img.shields.io/badge/spec-2.1-blue.svg)](https://github.com/jdogo-dev/jdogo-spec)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
+[![Maven Central](https://img.shields.io/maven-central/v/dev.jdogo/jdogo-core.svg?label=Maven%20Central)](https://central.sonatype.com/namespace/dev.jdogo)
+[![Java](https://img.shields.io/badge/Java-17%2B-blue.svg)](https://jdogo.dev/docs/java)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](https://www.apache.org/licenses/LICENSE-2.0)
+[![Docs](https://img.shields.io/badge/docs-jdogo.dev-orange.svg)](https://jdogo.dev/docs/)
 
-**JDogo** is a compact, lossless text format for structured data. Sent to a language model, it costs about half the tokens of JSON (−53% on 60 production payloads, measured with o200k), and every value comes back exactly. This is the Java implementation, the reference for the format: Java 17+.
+JDogo is a compact, lossless text format for structured data, built for language models. It writes your rows as a table, each key once, so a model reads about **half the tokens of JSON**, and `decode()` gives you back **exactly** the value you sent: same types, same numbers, same keys.
 
-Website, docs and playground: **[jdogo.dev](https://jdogo.dev)**
+```java
+String text = DocCodec.encode(rows);   // send this to the model
+Object back = DocCodec.decode(text);   // every value back, exactly
+```
+
+This is the reference implementation of the format, for Java 17 and newer, with Spring Boot, Jackson, Kotlin and MCP integrations. **[Try it on your own data in the playground →](https://jdogo.dev/playground)**
+
+## Why JDogo
+
+| | Measured |
+|---|---|
+| **Fewer tokens** | −54% prompt tokens against JSON, −31% against TOON 4.4, on 60 production payloads (o200k) |
+| **Lossless** | 200 of 200 round trips exact, including 50-digit decimals and 200-bit integers |
+| **Same accuracy, lower cost** | Six models answered 74 questions as well from JDogo as from JSON (313 vs 309 of 444), with 42% fewer prompt tokens |
+| **Exact answers** | 150 of 150 counting questions right with `ask()`, against 74 when the model reads the rows itself |
+| **Safe to adopt** | Any JSON is valid JDogo, so readers accept both and you can switch one service at a time |
+
+<img src="https://jdogo.dev/assets/readme/tokens.svg" alt="Prompt tokens for 60 production payloads: JDogo 111,674, TOON 161,677, JSON 240,541" width="100%">
+
+<img src="https://jdogo.dev/assets/readme/answers.svg" alt="Counting questions answered right of 150: JDogo ask() 150, model reading JDogo 74, model reading TOON 72" width="100%">
+
+| | JSON | TOON 4.4 | **JDogo** |
+|---|:---:|:---:|:---:|
+| Tokens, 60 production payloads (o200k) | 240,541 | 161,677 | **111,674** |
+| Exact round trips, 200 cases | 200 | 192 | **200** |
+| Keys written once per table | | ✓ | ✓ |
+| Compresses step, prefix, constant and repeated-value columns | | | ✓ |
+| Sends JSON when that is cheaper (`optimize()`) | | | ✓ |
+| Computes answers locally and checks them (`ask()`) | | | ✓ |
+
+Every case, model call and measurement: [jdogo.dev/benchmarks](https://jdogo.dev/benchmarks).
 
 ## Install
 
+> **Coming to Maven Central.** The 2.1.0 release is waiting for the `dev.jdogo` namespace to be verified. The coordinates below are final.
+
+Import the BOM once, then add the modules you need without versions:
+
 ```xml
-<dependency>
-  <groupId>dev.jdogo</groupId>
-  <artifactId>jdogo-core</artifactId>
-  <version>2.1.0</version>
-</dependency>
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>dev.jdogo</groupId>
+      <artifactId>jdogo-bom</artifactId>
+      <version>2.1.0</version>
+      <type>pom</type>
+      <scope>import</scope>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+
+<dependencies>
+  <dependency>
+    <groupId>dev.jdogo</groupId>
+    <artifactId>jdogo-core</artifactId>
+  </dependency>
+</dependencies>
 ```
 
-## Use
+Gradle:
+
+```kotlin
+implementation(platform("dev.jdogo:jdogo-bom:2.1.0"))
+implementation("dev.jdogo:jdogo-core")
+```
+
+## Quick start
 
 ```java
 import com.jdogo.core.doc.DocCodec;
 
-String text = DocCodec.encode(orders);   // JDogo text
-Object back = DocCodec.decode(text);     // exactly the same value back
+String text = DocCodec.encode(orders);
+Object back = DocCodec.decode(text);   // equals orders
 ```
 
 ```text
 @id+,customer,status,total
 1001,Customer 0,shipped,20
 1,Customer 1,pending,25
+1,Customer 2,shipped,30
 ...
 ```
 
-Any JSON is also valid JDogo, so readers accept both.
+The header names each column once. `id+` stores the step between rows instead of every id.
 
-### Exact answers with `ask()`
-
-```java
-import com.jdogo.ai.JDogoAI;
-
-JDogoAI.AskResult res = JDogoAI.ask("How many orders are pending?", orders, prompt -> callModel(prompt));
-res.answer();      // 3
-res.expression();  // count where status = "pending"
-res.rowRefs();     // [1002, 1004, 1006]
-res.check();       // "passed": a second, independent evaluator agrees
-```
-
-### Send the cheaper format
+### Send whichever format is cheaper
 
 ```java
 OptimizedPayload p = JDogoOptimizer.create().optimize(rows);
 p.content();   // JDogo, or JSON when the model's instruction would cost more than JDogo saves
-p.receipt();   // chosen format, reason, measured o200k tokens, tokens saved after the instruction
+p.receipt();   // chosen format, reason, tokens of each candidate, tokens saved after the instruction
 ```
+
+### Exact answers with `ask()`
+
+Models are good at understanding a question and bad at counting rows. `ask()` splits the work: the model writes a short expression, and JDogo computes the answer locally over every row.
+
+```java
+JDogoAI.AskResult res = JDogoAI.ask("How many orders are pending?", orders, prompt -> callModel(prompt));
+
+res.answer();      // 3
+res.expression();  // count where status = "pending"
+res.rowRefs();     // [1002, 1004, 1006]  the rows behind the answer
+res.check();       // "passed": a second, independent evaluator agrees
+```
+
+### Agents and MCP
+
+```bash
+java -jar jdogo-cli-2.1.0.jar mcp start                          # MCP server with eight tools, including exact compute
+java -jar jdogo-cli-2.1.0.jar mcp proxy -- <any MCP server command>   # shrink another server's large JSON results
+```
+
+`mcp proxy` sits in front of any stdio MCP server and rewrites only the model-facing text of large JSON results into JDogo, when that is cheaper with the instruction included. Everything else passes through byte for byte.
 
 ## Modules
 
@@ -64,15 +131,29 @@ p.receipt();   // chosen format, reason, measured o200k tokens, tokens saved aft
 | `jdogo-core` | The codec (`DocCodec`), streaming reader and writer, columnar reader, object binding, schemas, and the compact, typed and JSON codecs |
 | `jdogo-ai` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer`, cost estimates, o200k and cl100k token counts (add `com.knuddels:jtokkit` for exact counts; otherwise they are estimated) |
 | `jdogo-spring-boot-starter` | `application/jdogo` content negotiation for Spring MVC |
-| `jdogo-jackson`, `jdogo-kotlin` | Jackson tree codec, Kotlin extensions (Kotlin 2.0+) |
-| `jdogo-mcp` | MCP server (`jdogo mcp start`) and the MCP proxy (`jdogo mcp proxy`) |
-| `jdogo-context`, `jdogo-context-redis` | Context sync (experimental): snapshots, deltas, signed envelopes; in-memory and Redis stores |
-| `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `gbnf`, `mcp` |
-| `jdogo-bom` | Import it to keep all JDogo modules on the same version |
+| `jdogo-jackson` | Jackson tree codec |
+| `jdogo-kotlin` | Kotlin extensions (Kotlin 2.0 and newer) |
+| `jdogo-mcp` | MCP server and MCP proxy |
+| `jdogo-context`, `jdogo-context-redis` | Context sync (experimental): versioned snapshots, deltas, HMAC-signed envelopes; in-memory and Redis stores |
+| `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `schema`, `validate`, `benchmark`, `mcp` |
+| `jdogo-bom` | Keeps every JDogo module on the same version |
 
-## Compatibility
+## One format, three languages
 
-This library implements **JDogo spec 2.1** ([jdogo-spec](https://github.com/jdogo-dev/jdogo-spec), pinned as the `spec/` submodule) and is the reference the fixtures are generated from. It writes the same bytes as the [Python](https://github.com/jdogo-dev/jdogo-python) and [TypeScript](https://github.com/jdogo-dev/jdogo-js) implementations; the [jdogo](https://github.com/jdogo-dev/jdogo) repository fuzzes all three together.
+This library implements **JDogo spec 2.1** and is the reference the shared fixtures are generated from. It writes the same bytes as the Python and TypeScript implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
+
+| Language | Package |
+|---|---|
+| Java 17+ | `dev.jdogo:jdogo-core` (Maven Central, coming soon) |
+| Python | `pip install jdogo` |
+| TypeScript / JavaScript | `npm install jdogo` |
+
+## Learn more
+
+- [Java guide](https://jdogo.dev/docs/java) and [integrations](https://jdogo.dev/docs/integrations): Spring Boot, Jackson, Kotlin
+- [MCP](https://jdogo.dev/docs/mcp): the server, its tools and the proxy
+- [Playground](https://jdogo.dev/playground) and [benchmarks](https://jdogo.dev/benchmarks)
+- [Release notes](https://jdogo.dev/docs/release-notes)
 
 ## Development
 
@@ -82,8 +163,8 @@ cd jdogo-java
 mvn -q verify
 ```
 
-Contributions are welcome: see [CONTRIBUTING](https://github.com/jdogo-dev/.github/blob/main/CONTRIBUTING.md). Report security issues privately: see [SECURITY](https://github.com/jdogo-dev/.github/blob/main/SECURITY.md).
+Contributions are welcome: see [CONTRIBUTING](https://github.com/jdogo-dev/.github/blob/main/CONTRIBUTING.md). Please report security issues privately, as described in [SECURITY](https://github.com/jdogo-dev/.github/blob/main/SECURITY.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
