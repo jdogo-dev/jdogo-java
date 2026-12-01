@@ -4,6 +4,8 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **`JDogoOptimizer.onReceipt(listener)`** calls the listener with the receipt after every `optimize()`, for logging and metrics; close the returned `AutoCloseable` to remove it. Each listener gets its own copy, and a listener that throws is logged as a warning instead of breaking `optimize()`. See [Logging and monitoring](https://jdogo.dev/docs/monitoring).
+
 ## [2.1.0] - 2026-11-29
 Implements spec 2.1. Maven coordinates are now `dev.jdogo` (were `com.jdogo`); Java package names are unchanged.
 - `JDogoOptimizer`: JDogo is charged its text plus the model's instruction and chosen only when that is cheaper; a format is offered only if it decodes back to the input; receipts with the same fields and reasons as Python and TypeScript.
