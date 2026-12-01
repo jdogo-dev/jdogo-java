@@ -11,6 +11,8 @@ Website, docs and playground: **[jdogo.dev](https://jdogo.dev)**
 
 ## Install
 
+> **Not on Maven Central yet.** The 2.1.0 release is waiting for the `dev.jdogo` namespace to be verified. The coordinates below are final.
+
 ```xml
 <dependency>
   <groupId>dev.jdogo</groupId>
