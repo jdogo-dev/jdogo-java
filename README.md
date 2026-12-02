@@ -51,7 +51,7 @@ Import the BOM once, then add the modules you need without versions:
     <dependency>
       <groupId>dev.jdogo</groupId>
       <artifactId>jdogo-bom</artifactId>
-      <version>2.2.0</version>
+      <version>2.3.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -69,7 +69,7 @@ Import the BOM once, then add the modules you need without versions:
 Gradle:
 
 ```kotlin
-implementation(platform("dev.jdogo:jdogo-bom:2.2.0"))
+implementation(platform("dev.jdogo:jdogo-bom:2.3.0"))
 implementation("dev.jdogo:jdogo-core")
 ```
 
@@ -116,8 +116,8 @@ res.check();       // "passed": a second, independent evaluator agrees
 ### Agents and MCP
 
 ```bash
-java -jar jdogo-cli-2.2.0.jar mcp start                          # MCP server with eight tools, including exact compute
-java -jar jdogo-cli-2.2.0.jar mcp proxy -- <any MCP server command>   # shrink another server's large JSON results
+java -jar jdogo-cli-2.3.0.jar mcp start                          # MCP server with eight tools, including exact compute
+java -jar jdogo-cli-2.3.0.jar mcp proxy -- <any MCP server command>   # shrink another server's large JSON results
 ```
 
 `mcp proxy` sits in front of any stdio MCP server and rewrites only the model-facing text of large JSON results into JDogo, when that is cheaper with the instruction included. Everything else passes through byte for byte.
@@ -138,7 +138,7 @@ java -jar jdogo-cli-2.2.0.jar mcp proxy -- <any MCP server command>   # shrink a
 
 ## One format, three languages
 
-This library implements **JDogo spec 2.1** and is the reference the shared fixtures are generated from. It writes the same bytes as the Python and TypeScript implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
+This library implements **JDogo spec 2.2** and is the reference the shared fixtures are generated from. It writes the same bytes as the Python and TypeScript implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
 
 | Language | Package |
 |---|---|

@@ -4,7 +4,10 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
-- **Time columns (spec 2.2 draft), opt-in:** `DocCodec.encode(value, new DocCodec.EncodeOptions(true))` writes columns of canonical UTC timestamps (`2026-11-01T08:05:51Z`, or with exactly three fraction digits) as `+t` / `+t3` differences in seconds or milliseconds; `DocTime` does the exact conversion. Every reader (`DocCodec.decode`, bytes, streams, columnar) gives back the exact strings. Any other value in the column keeps it as text, including one past the 64 rows the writer samples. Readers on spec 2.1 reject these documents, so turn it on once every reader is on 2.2. Off by default: output is unchanged.
+## [2.3.0] - 2026-12-03
+
+- **Time columns (spec 2.2), opt-in:** `DocCodec.encode(value, new DocCodec.EncodeOptions(true))` writes columns of canonical UTC timestamps (`2026-11-01T08:05:51Z`, or with exactly three fraction digits) as `+t` / `+t3` differences in seconds or milliseconds; `DocTime` does the exact conversion. Every reader (`DocCodec.decode`, bytes, streams, columnar) gives back the exact strings. Any other value in the column keeps it as text, including one past the 64 rows the writer samples. Readers on spec 2.1 reject these documents, so turn it on once every reader is on 2.2. Off by default: output is unchanged.
+- **Implements spec 2.2.0:** the `spec/` pin moves to 2.2.0, and the shared `time_vectors.json` (26 cases) runs in the test suite, as it does in Python and TypeScript.
 
 ## [2.2.0] - 2026-12-02
 
