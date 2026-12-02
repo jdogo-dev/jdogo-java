@@ -4,6 +4,8 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **Time columns (spec 2.2 draft), opt-in:** `DocCodec.encode(value, new DocCodec.EncodeOptions(true))` writes columns of canonical UTC timestamps (`2026-11-01T08:05:51Z`, or with exactly three fraction digits) as `+t` / `+t3` differences in seconds or milliseconds; `DocTime` does the exact conversion. Every reader (`DocCodec.decode`, bytes, streams, columnar) gives back the exact strings. Any other value in the column keeps it as text, including one past the 64 rows the writer samples. Readers on spec 2.1 reject these documents, so turn it on once every reader is on 2.2. Off by default: output is unchanged.
+
 ## [2.2.0] - 2026-12-02
 
 - **`JDogoOptimizer.onReceipt(listener)`** calls the listener with the receipt after every `optimize()`, for logging and metrics; close the returned `AutoCloseable` to remove it. Each listener gets its own copy, and a listener that throws is logged as a warning instead of breaking `optimize()`. See [Logging and monitoring](https://jdogo.dev/docs/monitoring).
