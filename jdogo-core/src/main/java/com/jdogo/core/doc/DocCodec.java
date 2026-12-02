@@ -146,6 +146,8 @@ public final class DocCodec {
     // ------------------------------------------------------------------ field model
 
     private static final int ANY = 0, OBJ = 1, ARR = 2, CONST = 3, DICT = 4, PREFIX = 5, DELTA = 6;
+    /** Spec 2.2: {@code +t} / {@code +t3}, UTC timestamps stored as differences (see {@link DocTime}). */
+    private static final int TIME = 7;
 
     static final class Field {
         final String name;
@@ -158,6 +160,8 @@ public final class DocCodec {
         String prefix;
         String suffix;
         boolean delta;
+        /** TIME columns: {@link DocTime#SECONDS} ({@code +t}) or {@link DocTime#MILLIS} ({@code +t3}). */
+        int timeUnit;
         long prev;
         Object prevVal;
         boolean rleRepeat = true;
@@ -180,6 +184,8 @@ public final class DocCodec {
         /** Question text the payload will be asked with (key-preserving mode only); may be null. */
         String question;
         boolean sawNested;
+        /** Spec 2.2 time columns ({@code +t}); off unless {@link EncodeOptions#timeDeltas()} asks for them. */
+        boolean timeDeltas;
 
         Opts(boolean nest, boolean opt) {
             this(nest, opt, true, true, true, true, false);
@@ -272,6 +278,39 @@ public final class DocCodec {
     public static String encode(Object v, boolean rleRepeat) {
         checkDepth(v);
         return encodeUnchecked(v, rleRepeat);
+    }
+
+    /**
+     * Options for {@link #encode(Object, EncodeOptions)}.
+     *
+     * @param timeDeltas spec 2.2: write columns of canonical UTC timestamps ({@code 2026-11-01T08:05:51Z}, or with
+     *                   exactly three fraction digits) as {@code +t} / {@code +t3} differences. Readers that only
+     *                   know spec 2.1 reject such documents, so turn it on once every reader is on 2.2.
+     */
+    public record EncodeOptions(boolean timeDeltas) {
+        /** The defaults: the same output as {@link #encode(Object)}. */
+        public static final EncodeOptions DEFAULT = new EncodeOptions(false);
+    }
+
+    /** The compact document with the given options; {@link EncodeOptions#DEFAULT} gives {@link #encode(Object)}. */
+    public static String encode(Object v, EncodeOptions options) {
+        if (options == null || !options.timeDeltas()) return encode(v);
+        checkDepth(v);
+        // The memoized-schema fast path is skipped: its cached schemas never hold time columns.
+        Opts first = new Opts(true, true, true);
+        first.timeDeltas = true;
+        String best = encodeWith(v, first);
+        if (best != null && first.sawNested) {
+            Opts flatOpts = new Opts(false, true, true);
+            flatOpts.timeDeltas = true;
+            String flat = encodeWith(v, flatOpts);
+            if (flat != null && flat.length() < best.length()) best = flat;
+        }
+        if (best == null || best.length() < 256) {
+            String inline = encodeInlineTop(v);
+            if (best == null || inline.length() <= best.length()) best = inline;
+        }
+        return best;
     }
 
     private static String encodeUnchecked(Object v, boolean rleRepeat) {
@@ -1119,6 +1158,18 @@ public final class DocCodec {
                         break;
                     }
                 }
+            } else if (f.kind == TIME && sampleRows < nMaps) {
+                // The time form was chosen from the first rows; every later value must be a timestamp of the same unit.
+                String kName = keys.get(k);
+                for (int r = sampleRows; r < nMaps; r++) {
+                    Map<?, ?> m = maps.get(r);
+                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    long[] t = v instanceof String s ? DocTime.parse(s) : null;
+                    if (t == null || t[0] != f.timeUnit) {
+                        f.kind = ANY;
+                        break;
+                    }
+                }
             } else if (f.kind == DICT && sampleRows < nMaps) {
                 // The dictionary was built from the first rows only. A string first seen later is
                 // added (while the dictionary stays small); anything else falls back to plain values.
@@ -1637,6 +1688,18 @@ public final class DocCodec {
         return false;
     }
 
+    /** The time unit shared by every value in {@code vals[from, to)} when all are canonical timestamps, else -1. */
+    private static int timeColumnUnit(List<?> vals, int from, int to) {
+        int unit = -1;
+        for (int i = from; i < to; i++) {
+            if (!(vals.get(i) instanceof String s)) return -1;
+            long[] t = DocTime.parse(s);
+            if (t == null || (unit >= 0 && t[0] != unit)) return -1;
+            unit = (int) t[0];
+        }
+        return unit;
+    }
+
     private static void optimizeLeaf(Field f, List<Object> vals, Opts o, boolean isFirstColumn) {
         f.trimIntegral = o.preserveKeys;
         Object first = vals.get(0);
@@ -1646,6 +1709,14 @@ public final class DocCodec {
             f.kind = CONST;
             f.constVal = first;
             return;
+        }
+        if (o.timeDeltas) {
+            int unit = timeColumnUnit(vals, 0, vals.size());
+            if (unit >= 0) {
+                f.kind = TIME;
+                f.timeUnit = unit;
+                return;
+            }
         }
         boolean allInt = vals.size() >= 4, allStr = true;
         for (Object v : vals) {
@@ -1923,6 +1994,7 @@ public final class DocCodec {
                     if (f.delta) sb.append('+');
                 }
                 case DELTA -> sb.append('+');
+                case TIME -> sb.append(f.timeUnit == DocTime.MILLIS ? "+t3" : "+t");
                 default -> { }
             }
         }
@@ -2047,6 +2119,11 @@ public final class DocCodec {
             }
             case DELTA -> {
                 long cur = ((Number) v).longValue();
+                sb.append(cur - f.prev);
+                f.prev = cur;
+            }
+            case TIME -> {
+                long cur = DocTime.parse((String) v)[1]; // checked when the column form was chosen
                 sb.append(cur - f.prev);
                 f.prev = cur;
             }
@@ -2647,6 +2724,21 @@ public final class DocCodec {
                         }
                     } else if (mod == '+') {
                         c.p++;
+                        if (!c.eof() && c.peek() == 't') {
+                            // '+t' / '+t3' (spec 2.2): a column of UTC timestamps stored as differences. It stands alone.
+                            if (f.kind == PREFIX) throw c.err("'+t' cannot follow a prefix or suffix");
+                            c.p++;
+                            f.timeUnit = DocTime.SECONDS;
+                            if (!c.eof() && c.peek() == '3') {
+                                c.p++;
+                                f.timeUnit = DocTime.MILLIS;
+                            }
+                            f.kind = TIME;
+                            if (!c.eof() && (c.peek() == '^' || c.peek() == '$' || c.peek() == '+')) {
+                                throw c.err("'+t' takes no other modifier");
+                            }
+                            break;
+                        }
                         if (f.kind == PREFIX) {
                             f.delta = true;
                         } else {
@@ -2801,6 +2893,15 @@ public final class DocCodec {
                 long d = readLong(c);
                 f.prev = addDelta(c, f.prev, d);
                 return numFromLong(f.prev);
+            }
+            case TIME -> {
+                if (atStop(c, inWrap)) return ABSENT;
+                long d = readLong(c);
+                long cur = addDelta(c, f.prev, d);
+                String text = DocTime.format(f.timeUnit, cur);
+                if (text == null) throw c.err("timestamp out of range");
+                f.prev = cur;
+                return text;
             }
             case PREFIX -> {
                 if (atStop(c, inWrap)) return ABSENT;
