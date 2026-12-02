@@ -4,7 +4,12 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-02
+
 - **`JDogoOptimizer.onReceipt(listener)`** calls the listener with the receipt after every `optimize()`, for logging and metrics; close the returned `AutoCloseable` to remove it. Each listener gets its own copy, and a listener that throws is logged as a warning instead of breaking `optimize()`. See [Logging and monitoring](https://jdogo.dev/docs/monitoring).
+
+- **Spring Boot starter builds against Spring Boot 3.5.16 / Spring Framework 6.2.19** (was 3.4.0 / 6.2.0), closing 15 Dependabot advisories on those versions. Spring stays a `provided` dependency: your application's own Spring Boot 3.x is the one that runs.
+- **Release workflow:** the Maven Central job reads the GPG passphrase from `MAVEN_GPG_PASSPHRASE` (setup-java pointed the signing plugin at another variable). The MCP server reports its real version.
 
 ## [2.1.0] - 2026-11-29
 Implements spec 2.1. Maven coordinates are now `dev.jdogo` (were `com.jdogo`); Java package names are unchanged.
