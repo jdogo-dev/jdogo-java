@@ -63,7 +63,8 @@ class JDogoStreamWriterTest {
         String[] lines = output.split("\n");
         assertThat(lines).hasSize(3);
         assertThat(lines[0]).isEqualTo("@id,value,meta,tags");
-        assertThat(lines[1]).contains("2.0");
+        // A whole double is written as an integer, as in Python and TypeScript (spec 2.3 rule 5.2)
+        assertThat(lines[1]).startsWith("1,2,");
 
         // Verify full roundtrip decoding via DocCodec without throwing
         Object decoded = DocCodec.decode(output);
@@ -106,6 +107,8 @@ class JDogoStreamWriterTest {
         }
         String wire = sw.toString();
         assertThat(wire.split("\n")[2]).startsWith("^,null".replace("null", "\"null\"")).contains(",true,");
+        // -0.0 is written as 0 (spec rule 5.3 allows either; every SDK now writes 0), so it reads back as 0
+        rows.get(1).put("k", 0);
         assertThat(DocCodec.decode(wire)).isEqualTo(rows);
         List<Map<String, Object>> read = new ArrayList<>();
         new JDogoStreamReader(new StringReader(wire)).forEachRemaining(read::add);

@@ -14,24 +14,28 @@ public final class JDogoCompute {
 
     public static final String COMPUTE_INSTRUCTION =
             "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | [top|bottom] group by col with count|sum(col)|avg(col).\n" +
-            "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
+            "Operators: = != < <= > >= in [..] and or not. is null (null or missing) / is not null / is missing (no such field) / is present (field there, even if null)\n" +
+            "min(col) and max(col) also work on text and timestamps. Nested fields: write customer.city.\n" +
             "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
             "Examples:\n" +
             "  count where status = \"SHIPPED\"\n" +
             "  count distinct(city)\n" +
             "  group by team with sum(points)\n" +
             "  count where items.length >= 3\n" +
+            "Always answer with an expression, even when the schema already shows the number.\n" +
             "Answer with one line: the expression only.";
 
     public static final String COMPUTE_ROUTING_INSTRUCTION =
             "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col).\n" +
-            "Operators: = != < <= > >= in [..] is null / is not null and or not\n" +
+            "Operators: = != < <= > >= in [..] and or not. is null (null or missing) / is not null / is missing (no such field) / is present (field there, even if null)\n" +
+            "min(col) and max(col) also work on text and timestamps. Nested fields: write customer.city.\n" +
             "For lists items[], write items.sku or items.length. Use double quotes for strings.\n" +
             "Examples:\n" +
             "  count where status = \"SHIPPED\"\n" +
             "  count distinct(city)\n" +
             "  count where items.length >= 3\n" +
             "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n" +
+            "Always answer with an expression when the grammar can express the question, even when the schema already shows the number.\n" +
             "Answer with one line: the expression only, or NEED_ROWS.";
 
     private static final Pattern NEED_ROWS_RE = Pattern.compile("\\bNEED_ROWS\\b", Pattern.CASE_INSENSITIVE);
@@ -76,7 +80,7 @@ public final class JDogoCompute {
     // AST
     // -----------------------------------------------------------------------
 
-    public sealed interface Cond permits Or, And, Not, Compare, In, IsNull, IsNotNull {}
+    public sealed interface Cond permits Or, And, Not, Compare, In, IsNull, IsNotNull, IsMissing, IsPresent {}
 
     public sealed interface AggExpr permits Agg, GroupBy, Ratio {}
 
@@ -114,6 +118,12 @@ public final class JDogoCompute {
     public record IsNull(List<String> path) implements Cond {}
 
     public record IsNotNull(List<String> path) implements Cond {}
+
+    /** The field is not there at all (a null value is not missing). */
+    public record IsMissing(List<String> path) implements Cond {}
+
+    /** The field is there, whatever its value (null included). */
+    public record IsPresent(List<String> path) implements Cond {}
 
     // -----------------------------------------------------------------------
     // Lexer
@@ -567,6 +577,13 @@ public final class JDogoCompute {
             Token tok = current();
             if ("IS".equals(tok.type)) {
                 consume("IS");
+                Token nxt = current();
+                if ("IDENT".equals(nxt.type) && ("missing".equalsIgnoreCase(String.valueOf(nxt.value))
+                        || "present".equalsIgnoreCase(String.valueOf(nxt.value)))) {
+                    // 'missing' and 'present' are not reserved words; they only mean this after 'is'
+                    consume();
+                    return "missing".equalsIgnoreCase(String.valueOf(nxt.value)) ? new IsMissing(path) : new IsPresent(path);
+                }
                 if ("NOT".equals(peekType())) {
                     consume("NOT");
                     consume("NULL");
@@ -757,7 +774,80 @@ public final class JDogoCompute {
         throw new EvalException("Unsupported comparison between " + a.getClass().getSimpleName() + " and " + b.getClass().getSimpleName());
     }
 
+    /** For each place the path leads to, whether its last field is there (null counts as there). */
+    static List<Boolean> fieldPresent(Object obj, List<String> path) {
+        if (path.isEmpty()) return List.of(true);
+        if (obj instanceof List<?> l) {
+            List<Boolean> res = new ArrayList<>();
+            for (Object item : l) res.addAll(fieldPresent(item, path));
+            return res;
+        }
+        if (!(obj instanceof Map<?, ?> m) || !m.containsKey(path.get(0))) return List.of(false);
+        if (path.size() == 1) return List.of(true);
+        Object nxt = m.get(path.get(0));
+        if (nxt == null) return List.of(false);
+        return fieldPresent(nxt, path.subList(1, path.size()));
+    }
+
+    /** A leaf name that is not a top-level column but sits under exactly one nested object or list
+     *  ({@code city} for {@code customer.city}) is completed. Anything else is left for validation. */
+    private static List<String> resolvePath(List<String> path, List<?> rows) {
+        if (path == null || path.isEmpty() || rows.isEmpty()) return path;
+        String head = path.get(0);
+        List<Map<?, ?>> sample = new ArrayList<>();
+        for (Object r : rows.subList(0, Math.min(200, rows.size()))) if (r instanceof Map<?, ?> m) sample.add(m);
+        if ("length".equalsIgnoreCase(head) || "size".equalsIgnoreCase(head)) return path;
+        for (Map<?, ?> m : sample) if (m.containsKey(head)) return path;
+        Set<String> parents = new LinkedHashSet<>();
+        for (Map<?, ?> m : sample) {
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                Object v = e.getValue();
+                if (v instanceof Map<?, ?> inner && inner.containsKey(head)) parents.add(String.valueOf(e.getKey()));
+                else if (v instanceof List<?> items) {
+                    for (Object it : items) {
+                        if (it instanceof Map<?, ?> im && im.containsKey(head)) { parents.add(String.valueOf(e.getKey())); break; }
+                    }
+                }
+            }
+        }
+        if (parents.size() != 1) return path;
+        List<String> out = new ArrayList<>();
+        out.add(parents.iterator().next());
+        out.addAll(path);
+        return out;
+    }
+
+    private static Cond resolveCond(Cond c, List<?> rows) {
+        if (c == null) return null;
+        if (c instanceof And a) return new And(resolveCond(a.left(), rows), resolveCond(a.right(), rows));
+        if (c instanceof Or o) return new Or(resolveCond(o.left(), rows), resolveCond(o.right(), rows));
+        if (c instanceof Not n) return new Not(resolveCond(n.inner(), rows));
+        if (c instanceof Compare cmp) return new Compare(resolvePath(cmp.path(), rows), cmp.op(), cmp.value());
+        if (c instanceof In in) return new In(resolvePath(in.path(), rows), in.values());
+        if (c instanceof IsNull n) return new IsNull(resolvePath(n.path(), rows));
+        if (c instanceof IsNotNull n) return new IsNotNull(resolvePath(n.path(), rows));
+        if (c instanceof IsMissing n) return new IsMissing(resolvePath(n.path(), rows));
+        if (c instanceof IsPresent n) return new IsPresent(resolvePath(n.path(), rows));
+        return c;
+    }
+
+    private static Agg resolveAgg(Agg a, List<?> rows) {
+        return a == null ? null : new Agg(a.name(), resolvePath(a.path(), rows));
+    }
+
+    static Query resolveQuery(Query q, List<?> rows) {
+        if (q == null) return null;
+        AggExpr agg = q.agg();
+        if (agg instanceof Agg a) agg = resolveAgg(a, rows);
+        else if (agg instanceof GroupBy g) agg = new GroupBy(resolvePath(g.groupPath(), rows), resolveAgg(g.agg(), rows),
+                g.order(), g.limit(), g.rankAll(), g.having());
+        else if (agg instanceof Ratio r) agg = new Ratio(resolveQuery(r.num(), rows), resolveQuery(r.den(), rows), r.percent());
+        return new Query(agg, resolveCond(q.cond(), rows));
+    }
+
     private static List<List<String>> getCondPaths(Cond c) {
+        if (c instanceof IsMissing m) return List.of(m.path());
+        if (c instanceof IsPresent m) return List.of(m.path());
         if (c instanceof Compare cmp) return List.of(cmp.path());
         if (c instanceof In inCond) return List.of(inCond.path());
         if (c instanceof IsNull isNull) return List.of(isNull.path());
@@ -882,6 +972,8 @@ public final class JDogoCompute {
             }
             return false;
         }
+        if (cond instanceof IsMissing m) return !fieldPresent(row, m.path()).contains(true);
+        if (cond instanceof IsPresent m) return fieldPresent(row, m.path()).contains(true);
         throw new EvalException("Unknown condition node");
     }
 
@@ -948,6 +1040,7 @@ public final class JDogoCompute {
             return ComputeResult.failure("Parse error: " + t.getMessage());
         }
 
+        query = resolveQuery(query, rows);
         return evaluate(query, rows, withRefs);
     }
 
@@ -1181,16 +1274,27 @@ public final class JDogoCompute {
             }
 
             List<Double> values = new ArrayList<>();
+            List<String> texts = new ArrayList<>();
+            boolean minMax = "min".equals(aggName) || "max".equals(aggName);
             for (Object r : matchingRows) {
                 List<Object> vals = collectAggregateValues(r, aggPath, query.cond);
                 for (Object v : vals) {
                     if (v != null) {
+                        if (v instanceof String str && minMax) {
+                            texts.add(str);   // text and ISO timestamps compare as text
+                            continue;
+                        }
                         if (!(v instanceof Number) || v instanceof Boolean) {
                             return ComputeResult.failure("Non-numeric value in " + aggName + ": " + v);
                         }
                         values.add(((Number) v).doubleValue());
                     }
                 }
+            }
+            if (!texts.isEmpty()) {
+                if (!values.isEmpty()) return ComputeResult.failure("Mixed text and numbers in " + aggName);
+                String pick = "min".equals(aggName) ? Collections.min(texts) : Collections.max(texts);
+                return ComputeResult.success(pick, matchedRows, rowRefs, rowRefsCapped);
             }
 
             if ("sum".equals(aggName)) {
@@ -1235,6 +1339,9 @@ public final class JDogoCompute {
     // -----------------------------------------------------------------------
     // Schema Card Generator
     // -----------------------------------------------------------------------
+
+    private static final Pattern ISO_TS =
+            Pattern.compile("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$");
 
     public static String generateSchemaCard(Object data) {
         if (!(data instanceof List<?> list) || list.isEmpty()) {
@@ -1286,6 +1393,7 @@ public final class JDogoCompute {
             }
 
             int nullCount = 0;
+            int missingCount = 0;
             if (col.contains("[]")) {
                 int idx = col.indexOf("[]");
                 List<String> listParts = List.of(col.substring(0, idx).split("\\."));
@@ -1315,6 +1423,10 @@ public final class JDogoCompute {
                 }
             } else {
                 for (Object r : list) {
+                    if (!fieldPresent(r, parts).contains(true)) {
+                        missingCount++;   // the field is not there at all
+                        continue;
+                    }
                     List<Object> rowVals = collectSchemaValues(r, parts);
                     if (rowVals.isEmpty() || rowVals.stream().anyMatch(Objects::isNull)) {
                         nullCount++;
@@ -1374,6 +1486,8 @@ public final class JDogoCompute {
                     List<String> quoted = new ArrayList<>();
                     for (String s : sortedD) quoted.add("\"" + escapeString(s) + "\"");
                     desc = "[" + String.join(", ", quoted) + "]";
+                } else if (distinct.stream().allMatch(d -> ISO_TS.matcher(d).matches())) {
+                    desc = distinct.size() + " timestamps, " + Collections.min(distinct) + ".." + Collections.max(distinct);
                 } else {
                     List<String> examples = new ArrayList<>();
                     for (int i = 0; i < Math.min(3, distinct.size()); i++) {
@@ -1383,7 +1497,9 @@ public final class JDogoCompute {
                 }
             }
 
-            String typeDesc = (nullCount > 0) ? colType + ", nulls: " + nullCount : colType;
+            String typeDesc = colType;
+            if (nullCount > 0) typeDesc += ", nulls: " + nullCount;
+            if (missingCount > 0) typeDesc += ", missing: " + missingCount;
             lines.add("- " + col + " (" + typeDesc + "): " + desc);
         }
 
@@ -1482,8 +1598,19 @@ public final class JDogoCompute {
     // Answer Parser
     // -----------------------------------------------------------------------
 
+    private static final Pattern ANSWER_FORMAT =
+            Pattern.compile("\\s*(?:Respond|Reply|Answer) (?:with )?only[^.?!]*[.?!]?\\s*$", Pattern.CASE_INSENSITIVE);
+
+    /** The question without a trailing answer-format sentence ("Respond with only the number."): the compute
+     *  prompt asks for an expression, and models obey the last instruction they read. */
+    public static String questionForCompute(String question) {
+        String q = question != null ? question.trim() : "";
+        String stripped = ANSWER_FORMAT.matcher(q).replaceFirst("").trim();
+        return stripped.isEmpty() ? q : stripped;
+    }
+
     public static String formatRoutingPrompt(String question, Object data) {
-        String qStr = question != null ? question.trim() : "";
+        String qStr = questionForCompute(question);
         String card = generateSchemaCard(data);
         return COMPUTE_ROUTING_INSTRUCTION + "\n\n" + card + "\n\nQuestion: " + qStr;
     }
@@ -1527,7 +1654,7 @@ public final class JDogoCompute {
     }
 
     public static String formatComputePrompt(String question, Object data, String view) {
-        String qStr = question != null ? question.trim() : "";
+        String qStr = questionForCompute(question);
         if ("schema".equalsIgnoreCase(view) || view == null) {
             String card = generateSchemaCard(data);
             return COMPUTE_INSTRUCTION + "\n\nSchema:\n" + card + "\n\nQuestion: " + qStr;
@@ -1580,6 +1707,11 @@ public final class JDogoCompute {
         if (c instanceof Not n) return !holds(n.inner(), row);
         if (c instanceof IsNull n) return flat(row, n.path()) == null;
         if (c instanceof IsNotNull n) return flat(row, n.path()) != null;
+        if (c instanceof IsMissing || c instanceof IsPresent) {
+            List<String> path = c instanceof IsMissing m ? m.path() : ((IsPresent) c).path();
+            if (path.size() != 1 || !(row instanceof Map<?, ?> rm)) throw new NotCheckable("nested path");
+            return c instanceof IsMissing != rm.containsKey(path.get(0));
+        }
         if (c instanceof In in) {
             Object v = flat(row, in.path());
             if (v == null) return false;
@@ -1655,6 +1787,23 @@ public final class JDogoCompute {
         };
     }
 
+    /** min or max over text: recomputed independently of runCompute. */
+    private static String verifyText(Query q, List<?> rows, String value) {
+        if (!(q.agg() instanceof Agg agg) || !("min".equals(agg.name()) || "max".equals(agg.name()))) {
+            return "not checked: non-numeric result";
+        }
+        List<String> texts = new ArrayList<>();
+        for (Object r : rows) {
+            if (q.cond() != null && !holds(q.cond(), r)) continue;
+            Object v = flat(r, agg.path());
+            if (v == null) continue;
+            if (!(v instanceof String str)) throw new NotCheckable("mixed types");
+            texts.add(str);
+        }
+        String expected = texts.isEmpty() ? null : "min".equals(agg.name()) ? Collections.min(texts) : Collections.max(texts);
+        return value.equals(expected) ? "passed" : "mismatch: compute=" + value + ", recount=" + expected;
+    }
+
     /**
      * Recomputes {@code expr} over {@code data} independently of runCompute.
      *
@@ -1665,7 +1814,9 @@ public final class JDogoCompute {
         try {
             List<?> rows = data instanceof List<?> l ? l : data instanceof Map<?, ?> m ? List.of(m) : null;
             if (rows == null) return "not checked: data is not a list of records";
-            expected = recompute(parseExpression(expr), rows);
+            Query q = resolveQuery(parseExpression(expr), rows);
+            if (value instanceof String text) return verifyText(q, rows, text);
+            expected = recompute(q, rows);
         } catch (NotCheckable e) {
             return "not checked: " + e.getMessage();
         } catch (Exception | StackOverflowError e) {
