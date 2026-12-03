@@ -56,7 +56,7 @@ public class OptimizationOptions {
      * Off by default until live runs confirm plain CSV is read as accurately as the instructed table.
      */
     public boolean plainCsv() { return plainCsv; }
-    /** Number the rows of tables of 20+ rows in prompts (off by default; helps small models count, 5-10% more tokens). */
+    /** Number the rows of tables of 20+ rows in prompts (on by default; helps small models count, 5-10% more tokens). */
     public boolean numberRows() { return numberRows; }
     public boolean groundCounts() { return groundCounts; }
     public String idColumn() { return idColumn; }
@@ -73,7 +73,7 @@ public class OptimizationOptions {
         private EncodingType encodingType = EncodingType.O200K_BASE;
         private String question;
         private boolean plainCsv;
-        private boolean numberRows;
+        private boolean numberRows = true;
         private boolean groundCounts = false;
         private String idColumn = null;
         private int groundMaxRows = 200;

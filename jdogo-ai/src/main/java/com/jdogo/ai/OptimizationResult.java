@@ -128,7 +128,7 @@ public record OptimizationResult(
             }
         }
         return selectedFormat == FormatMode.JSON ? layout(instruction, data, qToUse)
-                : layoutCounted(instruction, data, qToUse, opts != null && opts.numberRows());
+                : layoutCounted(instruction, data, qToUse, opts == null || opts.numberRows());
     }
 
     /** Previous layout ([Instruction]\n\n[Question]\n\nData:\n[Payload]), kept for reproducing older runs. */
@@ -153,12 +153,12 @@ public record OptimizationResult(
      * Payloads that are not row tables keep the plain "Data:" label.
      */
     public static String layoutCounted(String instruction, String data, String question) {
-        return layoutCounted(instruction, data, question, false);
+        return layoutCounted(instruction, data, question, true);
     }
 
     /**
      * As {@link #layoutCounted(String, String, String)}; with numberRows, each row of a table of
-     * {@link #NUMBER_ROWS_FROM} rows or more is numbered. Off by default: in benchmark run 2 it helped small models
+     * {@link #NUMBER_ROWS_FROM} rows or more is numbered. On by default: in benchmark run 2 it helped small models
      * count (Qwen3.8 Flash +5.6 pts) and left larger ones unchanged, for 5-10% more input tokens.
      */
     public static String layoutCounted(String instruction, String data, String question, boolean numberRows) {
@@ -176,7 +176,7 @@ public record OptimizationResult(
         return head + "Data (" + rows + (rows == 1 ? " row" : " rows") + "):\n" + data + "\n\nQuestion: " + question;
     }
 
-    /** Tables with at least this many rows are numbered when numberRows is on. */
+    /** Tables with at least this many rows are numbered (numberRows, on by default). */
     public static final int NUMBER_ROWS_FROM = 20;
     public static final String ROW_NUMBER_NOTE = "Rows are numbered 1., 2., ... to help counting; the numbers are not part of the data, and answers should not quote rows.";
 
