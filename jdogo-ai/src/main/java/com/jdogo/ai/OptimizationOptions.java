@@ -13,6 +13,7 @@ public class OptimizationOptions {
     private final EncodingType encodingType;
     private final String question;
     private final boolean plainCsv;
+    private final boolean numberRows;
     private final boolean groundCounts;
     private final String idColumn;
     private final int groundMaxRows;
@@ -28,6 +29,7 @@ public class OptimizationOptions {
         this.encodingType = builder.encodingType;
         this.question = builder.question;
         this.plainCsv = builder.plainCsv;
+        this.numberRows = builder.numberRows;
         this.groundCounts = builder.groundCounts;
         this.idColumn = builder.idColumn;
         this.groundMaxRows = builder.groundMaxRows;
@@ -54,6 +56,8 @@ public class OptimizationOptions {
      * Off by default until live runs confirm plain CSV is read as accurately as the instructed table.
      */
     public boolean plainCsv() { return plainCsv; }
+    /** Number the rows of tables of 20+ rows in prompts (on by default; helps small models count, 5-10% more tokens). */
+    public boolean numberRows() { return numberRows; }
     public boolean groundCounts() { return groundCounts; }
     public String idColumn() { return idColumn; }
     public int groundMaxRows() { return groundMaxRows; }
@@ -69,6 +73,7 @@ public class OptimizationOptions {
         private EncodingType encodingType = EncodingType.O200K_BASE;
         private String question;
         private boolean plainCsv;
+        private boolean numberRows = true;
         private boolean groundCounts = false;
         private String idColumn = null;
         private int groundMaxRows = 200;
@@ -85,6 +90,11 @@ public class OptimizationOptions {
 
         public Builder groundMaxRows(int groundMaxRows) {
             this.groundMaxRows = groundMaxRows;
+            return this;
+        }
+
+        public Builder numberRows(boolean numberRows) {
+            this.numberRows = numberRows;
             return this;
         }
 

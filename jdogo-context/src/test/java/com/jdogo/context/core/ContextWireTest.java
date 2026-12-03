@@ -87,6 +87,7 @@ class ContextWireTest {
             e.put("delta", delta.toWireFormat());
             e.put("applied", ContextWire.encodeValue(v2.getState()));
             e.put("envelope", ContextEnvelopeCodec.encodeHmac(delta, "billing-svc", KEY));
+            e.put("modelView", ContextModelView.format(List.of(v1, delta)));
             expected.add(e);
             if (i++ > 0) json.append(',');
             json.append('{');
@@ -112,6 +113,16 @@ class ContextWireTest {
                 assertThat(stored.get(k).get(f.getKey())).as(expected.get(k).get("name") + "." + f.getKey()).isEqualTo(f.getValue());
             }
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void modelInstructionMatchesTheSpec() throws Exception {
+        Path fixture = VECTORS.resolveSibling("instruction_vectors.json");
+        Map<String, Object> file = (Map<String, Object>) DocCodec.decode(Files.readString(fixture));
+        Map<String, Object> c = ((List<Map<String, Object>>) file.get("cases")).stream()
+                .filter(x -> "CONTEXT_MODEL_INSTRUCTION".equals(x.get("constant"))).findFirst().orElseThrow();
+        assertThat(ContextModelView.INSTRUCTION).isEqualTo(c.get("text"));
     }
 
     @Test

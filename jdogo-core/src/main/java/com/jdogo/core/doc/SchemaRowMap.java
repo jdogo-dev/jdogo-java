@@ -99,6 +99,20 @@ public final class SchemaRowMap extends AbstractMap<String, Object> implements S
         return schema;
     }
 
+    /**
+     * True when every schema field is present and no key was added outside the schema. Only such
+     * a row can be read by schema index as if it were a full row: a decoded sparse row shares its
+     * schema with rows that have other fields.
+     */
+    public boolean isFull() {
+        if (extra != null && !extra.isEmpty()) return false;
+        int n = schema.names.length;
+        if (largeMask != null) return largeMask.cardinality() == n;
+        if (n > 64) return false;
+        long all = n == 64 ? -1L : (1L << n) - 1;
+        return (presentMask & all) == all;
+    }
+
     public Object[] rawValues() {
         return values;
     }
