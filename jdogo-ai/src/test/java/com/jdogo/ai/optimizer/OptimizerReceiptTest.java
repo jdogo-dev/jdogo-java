@@ -35,7 +35,8 @@ class OptimizerReceiptTest {
         OptimizedPayload p = JDogoOptimizer.create().optimize(rows(20));
         Map<String, Object> r = p.receipt();
         assertThat(r.keySet()).containsExactly("chosen", "reason", "tokenizer", "candidates", "instructionTokens",
-                "savedTokens", "savedPercent", "fallback", "encodeMs");
+                "savedTokens", "savedPercent", "fallback", "encodeMs", "rejected");
+        assertThat((List<?>) r.get("rejected")).isEmpty();
         assertThat(r.get("chosen")).isEqualTo("jdogo");
         assertThat(r.get("reason")).isEqualTo(JDogoOptimizer.REASON_FEWEST);
         assertThat(r.get("tokenizer")).isEqualTo("o200k_base (measured)");
@@ -44,6 +45,46 @@ class OptimizerReceiptTest {
         assertThat(r.get("savedTokens")).isEqualTo(js - jd - (int) r.get("instructionTokens"));
         assertThat((int) r.get("instructionTokens")).isPositive();
         assertThat(r.get("fallback")).isNull();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> rejected(Map<String, Object> receipt) {
+        return (List<Map<String, Object>>) receipt.get("rejected");
+    }
+
+    @Test
+    void aFormatThatDoesNotRoundTripIsListedWithItsReason() {
+        Map<String, Object> r = JDogoOptimizer.builder().formats(FormatMode.COMPACT, FormatMode.JSON).build()
+                .optimize(List.of(Map.of("a", Double.NaN))).receipt();
+        assertThat(r.get("chosen")).isEqualTo("json");
+        assertThat(rejected(r)).containsExactly(Map.of("format", "jdogo", "reason", JDogoOptimizer.REJECT_NOT_LOSSLESS));
+    }
+
+    @Test
+    void aFormatThatThrowsIsListedWithTheError() {
+        Map<String, Object> r = JDogoOptimizer.builder().formats(FormatMode.COMPACT, FormatMode.JSON).build()
+                .optimize(List.of(new byte[]{1, 2})).receipt();
+        assertThat(rejected(r)).singleElement().satisfies(m -> {
+            assertThat(m.get("format")).isEqualTo("jdogo");
+            assertThat((String) m.get("reason")).startsWith(JDogoOptimizer.REJECT_ENCODE_ERROR + ": ");
+        });
+    }
+
+    @Test
+    void budgetFieldsAppearOnlyWithABudget() {
+        assertThat(JDogoOptimizer.create().optimize(rows(20)).receipt()).doesNotContainKeys("budgetTokens", "overBudget");
+
+        Map<String, Object> roomy = JDogoOptimizer.builder().tokenBudget(100_000).build().optimize(rows(20)).receipt();
+        assertThat(roomy.get("budgetTokens")).isEqualTo(100_000);
+        assertThat(roomy.get("overBudget")).isEqualTo(false);
+    }
+
+    @Test
+    void aBudgetNoFormatMeetsIsReportedAsOver() {
+        Map<String, Object> r = JDogoOptimizer.builder().tokenBudget(5).build().optimize(rows(20)).receipt();
+        assertThat(r.get("reason")).isEqualTo("token budget");
+        assertThat(r.get("budgetTokens")).isEqualTo(5);
+        assertThat(r.get("overBudget")).isEqualTo(true);
     }
 
     @Test

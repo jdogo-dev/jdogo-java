@@ -317,10 +317,9 @@ public final class DocCodec {
         if (!rleRepeat) {
             return encodeOptimizedUnchecked(v, false);
         }
-        if (v instanceof List<?> list && list.size() >= 8 && !list.isEmpty() && list.get(0) instanceof Map<?, ?> firstMap) {
-            String fast = tryEncodeWithMemoizedSchema(list, firstMap);
-            if (fast != null) return fast;
-        }
+        // No memoized-schema shortcut here: a schema cached by column names made the output depend on earlier
+        // calls (a plain column cached for one table was reused for another that needs a prefix), and a compiled
+        // schema skips the inline comparison. Every call now decides from its own data, as in Python and TypeScript.
         return encodeOptimizedUnchecked(v, true);
     }
 
@@ -434,6 +433,13 @@ public final class DocCodec {
             String hybrid = encodeHybrid(rows);
             if (hybrid != null) return hybrid;
         }
+        if (!denseSparse && res != null && res.charAt(0) == '@' && !res.startsWith("@:") && v instanceof List<?> rows
+                && hasMissingColumn(rows)) {
+            // A column missing from many rows is read by counting empty cells, which models get wrong:
+            // name the optional fields instead, unless that makes the payload much longer.
+            String hybrid = encodeHybrid(rows);
+            if (hybrid != null && hybrid.length() <= PROMPT_HYBRID_MAX_GROWTH * res.length()) return hybrid;
+        }
         if (res != null) return res;
         return encodeInlineTop(v);
     }
@@ -441,6 +447,29 @@ public final class DocCodec {
     /** Minimum column count and maximum fill ratio for a table to be written in the hybrid form. */
     static final int SPARSE_MIN_COLUMNS = 8;
     static final double SPARSE_MAX_FILL = 0.5;
+    /** A prompt table also uses hybrid rows when a column is missing from this share of the rows. */
+    static final double PROMPT_MISSING_SHARE = 0.2;
+    static final double PROMPT_HYBRID_MAX_GROWTH = 1.5;
+    private static final java.util.regex.Pattern ISO_DATE_TIME = java.util.regex.Pattern.compile(
+            "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:\\d{2})?)?$");
+
+    /** True for 5+ objects where some field is missing from at least PROMPT_MISSING_SHARE of the rows. */
+    static boolean hasMissingColumn(List<?> rows) {
+        if (rows.size() < 5) return false;
+        Map<Object, Integer> counts = new HashMap<>();
+        for (Object r : rows) {
+            if (!(r instanceof Map<?, ?> m)) return false;
+            for (Object k : m.keySet()) counts.merge(k, 1, Integer::sum);
+        }
+        if (counts.size() < 3) return false;
+        for (int c : counts.values()) if (rows.size() - c >= PROMPT_MISSING_SHARE * rows.size()) return true;
+        return false;
+    }
+
+    private static boolean allDateTimes(List<?> vals) {
+        for (Object v : vals) if (!(v instanceof String s) || !ISO_DATE_TIME.matcher(s).matches()) return false;
+        return true;
+    }
 
     private static boolean allMaps(List<?> rows) {
         if (rows.size() < 2) return false;
@@ -909,12 +938,15 @@ public final class DocCodec {
             }
         }
 
+        SchemaRowMap.RowSchema orderedSchema = null; // last schema seen to match fArray column for column
         for (int r = 0; r < nRows; r++) {
             sb.append('\n');
             Map<?, ?> m = rows.get(r);
             boolean started = false;
 
-            if (m instanceof SchemaRowMap srm) {
+            if (m instanceof SchemaRowMap srm && srm.isFull()
+                    && (srm.schema == orderedSchema || sameColumns(srm.schema, fArray))) {
+                orderedSchema = srm.schema;
                 Object[] vals = srm.values;
                 for (int i = 0; i < nFields; i++) {
                     Field f = fArray[i];
@@ -962,6 +994,23 @@ public final class DocCodec {
         }
     }
 
+    /** Whether a row schema lists exactly these fields, in this order. */
+    private static boolean sameColumns(SchemaRowMap.RowSchema schema, Field[] fields) {
+        if (schema.names.length != fields.length) return false;
+        for (int i = 0; i < fields.length; i++) {
+            if (!fields[i].name.equals(schema.names[i])) return false;
+        }
+        return true;
+    }
+
+    /** Column k (named key) of a row; a full SchemaRowMap with that name at index k is read by index. */
+    private static Object cellAt(Map<?, ?> m, int k, String key) {
+        if (m instanceof SchemaRowMap srm && srm.isFull() && k < srm.values.length && key.equals(srm.schema.names[k])) {
+            return srm.values[k];
+        }
+        return m.get(key);
+    }
+
     private static void resetState(List<Field> fields) {
         for (Field f : fields) {
             f.prev = 0;
@@ -996,11 +1045,13 @@ public final class DocCodec {
                 u.add(s);
             }
             boolean matches = true;
-            if (first instanceof SchemaRowMap srm0) {
+            if (first instanceof SchemaRowMap srm0 && srm0.isFull()) {
+                // Rows decoded from one table share a schema object, but a sparse row has fewer
+                // fields: only full rows of the same schema have the same keys in the same order.
                 SchemaRowMap.RowSchema s0 = srm0.schema;
                 for (int i = 1; i < maps.size(); i++) {
                     Map<?, ?> m = maps.get(i);
-                    if (!(m instanceof SchemaRowMap srm) || srm.schema != s0) {
+                    if (!(m instanceof SchemaRowMap srm) || srm.schema != s0 || !srm.isFull()) {
                         matches = false;
                         break;
                     }
@@ -1069,14 +1120,17 @@ public final class DocCodec {
         if (keys == null || keys.isEmpty()) return null;
         int nKeys = keys.size();
         int nMaps = maps.size();
-        int sampleRows = (shape.uniform && nMaps > 64) ? 64 : nMaps;
+        // Every row decides the column forms, as in the Python and TypeScript encoders: a form chosen from a
+        // sample (the first 64 rows) and dropped when a later row broke it gave different bytes from the other
+        // SDKs on long tables (a timestamp prefix that narrows after row 64), and a less compact column.
+        int sampleRows = nMaps;
         List<List<Object>> cols = new ArrayList<>(nKeys);
         for (int k = 0; k < nKeys; k++) cols.add(new ArrayList<>(sampleRows));
 
         if (shape.uniform) {
             for (int r = 0; r < sampleRows; r++) {
                 Map<?, ?> m = maps.get(r);
-                if (m instanceof SchemaRowMap srm) {
+                if (m instanceof SchemaRowMap srm && srm.isFull() && srm.values.length == nKeys) {
                     Object[] rowVals = srm.values;
                     for (int k = 0; k < nKeys; k++) cols.get(k).add(rowVals[k]);
                 } else if (m instanceof LinkedHashMap<?, ?>) {
@@ -1113,7 +1167,7 @@ public final class DocCodec {
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
-                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    Object v = cellAt(m, k, kName);
                     if (!Objects.equals(cVal, v)) {
                         f.kind = ANY;
                         f.constVal = null;
@@ -1126,7 +1180,7 @@ public final class DocCodec {
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
-                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    Object v = cellAt(m, k, kName);
                     if (!(v instanceof String s)) {
                         f.kind = ANY;
                         f.prefix = null;
@@ -1152,7 +1206,7 @@ public final class DocCodec {
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
-                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    Object v = cellAt(m, k, kName);
                     if (!isWholeNumber(v)) {
                         f.kind = ANY;
                         break;
@@ -1163,7 +1217,7 @@ public final class DocCodec {
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
-                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    Object v = cellAt(m, k, kName);
                     long[] t = v instanceof String s ? DocTime.parse(s) : null;
                     if (t == null || t[0] != f.timeUnit) {
                         f.kind = ANY;
@@ -1178,7 +1232,7 @@ public final class DocCodec {
                 int limit = Math.max(16, f.dict.size() * 2);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
-                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    Object v = cellAt(m, k, kName);
                     if (!(v instanceof String s)) {
                         f.kind = ANY;
                         break;
@@ -1203,7 +1257,7 @@ public final class DocCodec {
                 String kName = keys.get(k);
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
-                    Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(kName);
+                    Object v = cellAt(m, k, kName);
                     String s = (String) v;
                     int start = f.prefix != null ? f.prefix.length() : 0;
                     int end = f.suffix != null ? s.length() - f.suffix.length() : s.length();
@@ -1245,7 +1299,7 @@ public final class DocCodec {
             String key = keys.get(k);
             for (int r = 0; r < nRows; r++) {
                 Map<?, ?> m = maps.get(r);
-                Object v = (m instanceof SchemaRowMap srm) ? srm.values[k] : m.get(key);
+                Object v = cellAt(m, k, key);
                 raw[k][r] = (v instanceof String || v instanceof Number || v instanceof Boolean) ? String.valueOf(v) : null;
             }
         }
@@ -1567,7 +1621,9 @@ public final class DocCodec {
                 List<Map<?, ?>> ms = new ArrayList<>(nonNull.size());
                 for (Object v : nonNull) ms.add((Map<?, ?>) v);
                 List<Field> sub = buildFields(ms, o);
-                if (sub != null && !sub.isEmpty()) {
+                // Compact: an object whose fields are all constant has no cells; it is one constant value
+                // (x={a:1}), as Python and TypeScript write it.
+                if (sub != null && !sub.isEmpty() && (o.preserveKeys || cellCount(sub) > 0)) {
                     Field f = new Field(name);
                     f.kind = OBJ;
                     f.sub = sub;
@@ -1588,7 +1644,7 @@ public final class DocCodec {
                 }
                 if (!bad && !elems.isEmpty()) {
                     List<Field> sub = buildFields(elems, o);
-                    if (sub != null && !sub.isEmpty()) {
+                    if (sub != null && !sub.isEmpty() && (o.preserveKeys || cellCount(sub) > 0)) {
                         Field f = new Field(name);
                         f.kind = ARR;
                         f.sub = sub;
@@ -1748,8 +1804,9 @@ public final class DocCodec {
             if (distinctSet.size() > 99) break;
         }
 
+        // In prompts, dates and timestamps stay whole: a model compares them with the times a question names.
         boolean isIdent = o.preserveKeys && (isIdentifierColumn(f.name, vals, isFirstColumn)
-                || quotedByQuestion(vals, o.question));
+                || quotedByQuestion(vals, o.question) || allDateTimes(vals));
         String pfx = (o.allowAffine && !isIdent) ? snapPrefix(vals) : "";
         String sfx = (o.allowAffine && !isIdent) ? snapSuffix(vals, pfx.length()) : "";
         if (o.preserveKeys && (!pfx.isEmpty() || !sfx.isEmpty()) && strippingLeavesBareNumbers(vals, pfx, sfx)) {
@@ -2084,6 +2141,10 @@ public final class DocCodec {
             if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
                 long l = n.longValue();
                 return l <= -10 || l >= 10;
+            }
+            if (n instanceof Double d && d == Math.rint(d) && Math.abs(d) < 1e15) {
+                // written as an integer (spec 2.3 rule 1.1), so the integer rule applies
+                return d <= -10 || d >= 10;
             }
             return true;
         }

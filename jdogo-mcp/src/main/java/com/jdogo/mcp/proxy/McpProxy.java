@@ -1,5 +1,6 @@
 package com.jdogo.mcp.proxy;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Transparent MCP optimization proxy that intercepts stdio JSON-RPC messages between
@@ -28,9 +30,21 @@ import java.util.concurrent.TimeUnit;
 public class McpProxy {
 
     // Decimals as BigDecimal: a double would round long decimals before the lossless check could see it.
+    // Duplicate keys are an error: a tree keeps only one of them, so a rewrite (or a re-serialised
+    // envelope) would silently drop data. Such messages and blocks are forwarded unchanged.
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS);
+            .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+
+    /** Default limits: a message above this many bytes is forwarded as it arrives, never parsed. */
+    public static final int DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+    /** A text block above this many characters is never rewritten. */
+    public static final int DEFAULT_MAX_BLOCK_CHARS = 1_000_000;
+    /** Most tools/call requests waiting for a response; the oldest is dropped beyond this. */
+    public static final int DEFAULT_MAX_PENDING_CALLS = 1024;
+    /** A response arriving later than this after its request is forwarded unchanged. */
+    public static final long DEFAULT_PENDING_TTL_MILLIS = 10 * 60 * 1000L;
 
     public record IdKey(boolean isNumber, String rawText) {
         public static IdKey fromNode(JsonNode node) {
@@ -45,7 +59,11 @@ public class McpProxy {
         }
     }
 
-    public record ToolCallInfo(String toolName) {}
+    public record ToolCallInfo(String toolName, long startedNanos) {
+        public ToolCallInfo(String toolName) {
+            this(toolName, System.nanoTime());
+        }
+    }
 
     public static class ToolStats {
         private final String tool;
@@ -85,8 +103,26 @@ public class McpProxy {
             String encodingName,
             boolean report,
             boolean dryRun,
-            List<String> serverCommand
+            List<String> serverCommand,
+            int maxFrameBytes,
+            int maxBlockChars,
+            int maxPendingCalls,
+            long pendingTtlMillis
     ) {
+        public ProxyConfig {
+            if (maxFrameBytes <= 0) throw new IllegalArgumentException("maxFrameBytes must be positive");
+            if (maxBlockChars <= 0) throw new IllegalArgumentException("maxBlockChars must be positive");
+            if (maxPendingCalls <= 0) throw new IllegalArgumentException("maxPendingCalls must be positive");
+            if (pendingTtlMillis <= 0) throw new IllegalArgumentException("pendingTtlMillis must be positive");
+        }
+
+        /** The configuration with the default limits. */
+        public ProxyConfig(int minChars, Set<String> exclude, EncodingType encoding, String encodingName,
+                           boolean report, boolean dryRun, List<String> serverCommand) {
+            this(minChars, exclude, encoding, encodingName, report, dryRun, serverCommand,
+                    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_BLOCK_CHARS, DEFAULT_MAX_PENDING_CALLS, DEFAULT_PENDING_TTL_MILLIS);
+        }
+
         public static ProxyConfig defaults(List<String> serverCommand) {
             return new ProxyConfig(400, Collections.emptySet(), EncodingType.O200K_BASE, "o200k_base", false, false, serverCommand);
         }
@@ -94,20 +130,82 @@ public class McpProxy {
 
     public static class ProxyState {
         private final ProxyConfig config;
-        private final Map<IdKey, ToolCallInfo> pendingCalls = new ConcurrentHashMap<>();
+        private final LongSupplier clock;
+        // Insertion order is arrival order, so the eldest entry is the oldest request.
+        private final LinkedHashMap<IdKey, ToolCallInfo> pendingCalls = new LinkedHashMap<>();
         private final Map<String, ToolStats> toolStats = new ConcurrentHashMap<>();
+        private long droppedCalls, expiredCalls, cancelledCalls, oversizedFrames, oversizedBlocks;
 
         public ProxyState(ProxyConfig config) {
+            this(config, System::nanoTime);
+        }
+
+        /** With a clock in nanoseconds, for tests of expiry. */
+        public ProxyState(ProxyConfig config, LongSupplier clock) {
             this.config = config != null ? config : ProxyConfig.defaults(Collections.emptyList());
+            this.clock = clock;
         }
 
         public ProxyConfig config() {
             return config;
         }
 
-        public Map<IdKey, ToolCallInfo> pendingCalls() {
-            return pendingCalls;
+        /** A copy of the calls waiting for a response. */
+        public synchronized Map<IdKey, ToolCallInfo> pendingCalls() {
+            return new LinkedHashMap<>(pendingCalls);
         }
+
+        /** Notes a tools/call request; drops expired requests, then the oldest beyond the limit. */
+        public synchronized void addPending(IdKey id, String toolName) {
+            long now = clock.getAsLong();
+            expire(now);
+            pendingCalls.remove(id); // a reused id counts as the newest request
+            pendingCalls.put(id, new ToolCallInfo(toolName, now));
+            while (pendingCalls.size() > config.maxPendingCalls()) {
+                Iterator<IdKey> eldest = pendingCalls.keySet().iterator();
+                eldest.next();
+                eldest.remove();
+                droppedCalls++;
+            }
+        }
+
+        /** The waiting request this response answers, or null when there is none or it expired. */
+        public synchronized ToolCallInfo takePending(IdKey id) {
+            ToolCallInfo info = pendingCalls.remove(id);
+            if (info == null) return null;
+            if (clock.getAsLong() - info.startedNanos() > ttlNanos()) {
+                expiredCalls++;
+                return null;
+            }
+            return info;
+        }
+
+        /** A request the client cancelled: its response, if any, is forwarded unchanged. */
+        public synchronized void cancelPending(IdKey id) {
+            if (pendingCalls.remove(id) != null) cancelledCalls++;
+        }
+
+        private long ttlNanos() {
+            return TimeUnit.MILLISECONDS.toNanos(config.pendingTtlMillis());
+        }
+
+        private void expire(long now) {
+            Iterator<ToolCallInfo> it = pendingCalls.values().iterator();
+            while (it.hasNext()) {
+                if (now - it.next().startedNanos() <= ttlNanos()) break; // the rest are newer
+                it.remove();
+                expiredCalls++;
+            }
+        }
+
+        synchronized void noteOversizedFrame() { oversizedFrames++; }
+        synchronized void noteOversizedBlock() { oversizedBlocks++; }
+
+        public synchronized long droppedCalls() { return droppedCalls; }
+        public synchronized long expiredCalls() { return expiredCalls; }
+        public synchronized long cancelledCalls() { return cancelledCalls; }
+        public synchronized long oversizedFrames() { return oversizedFrames; }
+        public synchronized long oversizedBlocks() { return oversizedBlocks; }
 
         public Map<String, ToolStats> toolStats() {
             return toolStats;
@@ -133,12 +231,19 @@ public class McpProxy {
      */
     public static void trackClientLine(ProxyState state, String line) {
         if (state == null || line == null || line.isEmpty()) return;
-        if (!line.contains("\"tools/call\"")) return;
+        boolean call = line.contains("\"tools/call\"");
+        if (!call && !line.contains("\"notifications/cancelled\"")) return;
 
         try {
             JsonNode node = MAPPER.readTree(line);
             if (node == null || !node.isObject()) return;
-            if (!node.has("method") || !"tools/call".equals(node.get("method").asText())) return;
+            String method = node.path("method").asText("");
+            if ("notifications/cancelled".equals(method)) {
+                IdKey cancelled = IdKey.fromNode(node.path("params").get("requestId"));
+                if (cancelled != null) state.cancelPending(cancelled);
+                return;
+            }
+            if (!"tools/call".equals(method)) return;
 
             JsonNode idNode = node.get("id");
             IdKey idKey = IdKey.fromNode(idNode);
@@ -150,7 +255,7 @@ public class McpProxy {
                 toolName = params.get("name").asText();
             }
 
-            state.pendingCalls().put(idKey, new ToolCallInfo(toolName));
+            state.addPending(idKey, toolName);
         } catch (Exception ignored) {
             // Unparseable JSON client request - forwarded unchanged
         }
@@ -183,7 +288,7 @@ public class McpProxy {
             if (idKey == null) return line;
 
             // Only responses matching an active tools/call request ID qualify
-            ToolCallInfo callInfo = state.pendingCalls().remove(idKey);
+            ToolCallInfo callInfo = state.takePending(idKey);
             if (callInfo == null) {
                 return line;
             }
@@ -239,6 +344,10 @@ public class McpProxy {
                 if (originalText.length() < state.config().minChars()) {
                     continue;
                 }
+                if (originalText.length() > state.config().maxBlockChars()) {
+                    state.noteOversizedBlock();
+                    continue;
+                }
 
                 // Must parse as JSON object or array (scalars like "42" or "true" are left untouched)
                 JsonNode parsedJson;
@@ -281,25 +390,27 @@ public class McpProxy {
                     continue;
                 }
 
-                // 3. Count tokens
+                // 3. Count tokens of the exact text that would be sent: instruction, line break, JDogo
+                String replacement = JDogoAI.instructionFor(jdogo) + "\n" + jdogo;
                 int jsonTokens = ModelTokenizer.countTokens(originalText, state.config().encoding());
-                int jdogoTokens = ModelTokenizer.countTokens(jdogo, state.config().encoding());
-                String instruction = JDogoAI.instructionFor(jdogo);
-                int instructionTokens = ModelTokenizer.countTokens(instruction, state.config().encoding());
+                int sentTokens = ModelTokenizer.countTokens(replacement, state.config().encoding());
 
-                // 4. Replace only when jdogoTokens + instructionTokens < jsonTokens
-                if (jdogoTokens + instructionTokens >= jsonTokens) {
+                // 4. Replace only when the replacement costs fewer tokens than the original text
+                if (sentTokens >= jsonTokens) {
                     continue;
                 }
 
-                int savedTokens = jsonTokens - jdogoTokens - instructionTokens;
-                stats.recordRewrittenBlock(jsonTokens, jdogoTokens + instructionTokens, savedTokens);
+                int jdogoTokens = ModelTokenizer.countTokens(jdogo, state.config().encoding());
+                // What the instruction and its line break add to the JDogo payload
+                int instructionTokens = sentTokens - jdogoTokens;
+                int savedTokens = jsonTokens - sentTokens;
+                stats.recordRewrittenBlock(jsonTokens, sentTokens, savedTokens);
                 rewrittenAny = true;
 
                 if (!state.config().dryRun()) {
                     ObjectNode blockObj = (ObjectNode) block;
                     // 5. The new text is instructionFor(jdogo) + "\n" + jdogo
-                    blockObj.put("text", instruction + "\n" + jdogo);
+                    blockObj.put("text", replacement);
 
                     // 6. Add per-block _meta: {"jdogo": {"jsonTokens": N, "jdogoTokens": N, "instructionTokens": N, "savedTokens": N, "tokenizer": "..."}}
                     ObjectNode metaNode;
@@ -361,15 +472,32 @@ public class McpProxy {
      */
     static final class MessageReader {
         private final InputStream in;
+        private final int maxBytes;
         private final byte[] buf = new byte[65536];
         private int pos, len;
+        private boolean streaming; // inside a message longer than maxBytes
+        private boolean partial;
 
         MessageReader(InputStream in) {
+            this(in, DEFAULT_MAX_FRAME_BYTES);
+        }
+
+        MessageReader(InputStream in, int maxBytes) {
             this.in = in;
+            this.maxBytes = maxBytes;
+        }
+
+        /**
+         * True when the bytes last returned by {@link #next()} belong to a message longer than the
+         * limit. Such bytes are forwarded as they arrive and never parsed, so memory stays bounded.
+         */
+        boolean partial() {
+            return partial;
         }
 
         /** The next message with its line terminator, or the bytes left at end of stream; null when done. */
         byte[] next() throws IOException {
+            partial = false;
             ByteArrayOutputStream msg = null;
             while (true) {
                 if (pos == len) {
@@ -377,6 +505,8 @@ public class McpProxy {
                     pos = 0;
                     if (len <= 0) {
                         len = 0;
+                        partial = streaming;
+                        streaming = false;
                         return msg == null || msg.size() == 0 ? null : msg.toByteArray();
                     }
                 }
@@ -385,6 +515,23 @@ public class McpProxy {
                     if (buf[k] == '\n') { nl = k; break; }
                 }
                 int end = nl < 0 ? len : nl + 1;
+                if (streaming) {
+                    byte[] out = Arrays.copyOfRange(buf, pos, end);
+                    pos = end;
+                    partial = true;
+                    if (nl >= 0) streaming = false;
+                    return out;
+                }
+                int have = msg == null ? 0 : msg.size();
+                if (have + (end - pos) > maxBytes) {
+                    // Too long to parse: hand on what we have, then the rest as it arrives.
+                    if (msg == null) msg = new ByteArrayOutputStream(have + (end - pos));
+                    msg.write(buf, pos, end - pos);
+                    pos = end;
+                    partial = true;
+                    streaming = nl < 0;
+                    return msg.toByteArray();
+                }
                 if (nl >= 0 && msg == null) {
                     byte[] out = Arrays.copyOfRange(buf, pos, end);
                     pos = end;
@@ -396,6 +543,10 @@ public class McpProxy {
                 if (nl >= 0) return msg.toByteArray();
             }
         }
+    }
+
+    private static boolean endsWithNewline(byte[] m) {
+        return m.length > 0 && m[m.length - 1] == '\n';
     }
 
     /** Length of the line terminator at the end of a message: 2 for CRLF, 1 for LF, 0 for none. */
@@ -427,6 +578,7 @@ public class McpProxy {
     }
 
     private static final byte[] TOOLS_CALL = "tools/call".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] CANCELLED = "notifications/cancelled".getBytes(StandardCharsets.UTF_8);
 
     /**
      * One server-to-client message, as bytes: the original bytes unless a tools/call result was
@@ -446,7 +598,7 @@ public class McpProxy {
 
     /** Notes a client-to-server message; the message itself is always forwarded as received. */
     public static void trackClientMessage(ProxyState state, byte[] message) {
-        if (!contains(message, TOOLS_CALL)) return;
+        if (!contains(message, TOOLS_CALL) && !contains(message, CANCELLED)) return;
         String text = strictUtf8(message, message.length - terminatorLength(message));
         if (text != null) trackClientLine(state, text);
     }
@@ -482,11 +634,11 @@ public class McpProxy {
         // Relay Client In -> Child Out (Thread 1)
         Thread stdinThread = new Thread(() -> {
             try {
-                MessageReader reader = new MessageReader(clientIn);
+                MessageReader reader = new MessageReader(clientIn, state.config().maxFrameBytes());
                 OutputStream childIn = child.getOutputStream();
                 byte[] msg;
                 while ((msg = reader.next()) != null) {
-                    trackClientMessage(state, msg);
+                    if (!reader.partial()) trackClientMessage(state, msg);
                     childIn.write(msg);
                     childIn.flush();
                 }
@@ -511,9 +663,18 @@ public class McpProxy {
 
         // Relay Child Out -> Client Out (Thread 2)
         try {
-            MessageReader childReader = new MessageReader(child.getInputStream());
+            MessageReader childReader = new MessageReader(child.getInputStream(), state.config().maxFrameBytes());
             byte[] msg;
+            boolean inOversized = false;
             while ((msg = childReader.next()) != null) {
+                if (childReader.partial()) {
+                    if (!inOversized) state.noteOversizedFrame();
+                    inOversized = !endsWithNewline(msg);
+                    clientOut.write(msg);
+                    clientOut.flush();
+                    continue;
+                }
+                inOversized = false;
                 clientOut.write(rewriteServerMessage(state, msg));
                 clientOut.flush();
             }
@@ -563,6 +724,10 @@ public class McpProxy {
         double totalPct = totalJson > 0 ? ((double) totalSaved / totalJson) * 100.0 : 0.0;
         err.printf(Locale.US, "%-22s | %,8d | %,10d | %,12d | %,15d | %,12d | %7.1f%%%n",
                 "Total", totalCalls, totalRewritten, totalJson, totalJdogo, totalSaved, totalPct);
+        if (state.oversizedFrames() + state.oversizedBlocks() + state.expiredCalls() + state.droppedCalls() + state.cancelledCalls() > 0) {
+            err.printf(Locale.US, "Passed through unchanged: %d oversized messages, %d oversized blocks, %d late responses, %d dropped and %d cancelled calls%n",
+                    state.oversizedFrames(), state.oversizedBlocks(), state.expiredCalls(), state.droppedCalls(), state.cancelledCalls());
+        }
         err.println("==============================");
     }
 
@@ -576,6 +741,10 @@ public class McpProxy {
         String encodingName = "o200k_base";
         boolean report = false;
         boolean dryRun = false;
+        int maxFrameBytes = DEFAULT_MAX_FRAME_BYTES;
+        int maxBlockChars = DEFAULT_MAX_BLOCK_CHARS;
+        int maxPending = DEFAULT_MAX_PENDING_CALLS;
+        long pendingTtlMillis = DEFAULT_PENDING_TTL_MILLIS;
         List<String> serverCmd = new ArrayList<>();
 
         for (String a : args) {
@@ -653,6 +822,34 @@ public class McpProxy {
                     err.println("Error: Unsupported encoding: " + enc + " (expected o200k_base or cl100k_base)");
                     return null;
                 }
+            } else if (arg.startsWith("--max-frame-bytes") || arg.startsWith("--max-block-chars")
+                    || arg.startsWith("--max-pending") || arg.startsWith("--pending-ttl-seconds")) {
+                String name = arg.contains("=") ? arg.substring(0, arg.indexOf('=')) : arg;
+                String value;
+                if (arg.contains("=")) value = arg.substring(arg.indexOf('=') + 1);
+                else if (i + 1 < separatorIdx) value = args[++i];
+                else { err.println("Error: Missing value for " + name); return null; }
+                long n;
+                try {
+                    n = Long.parseLong(value);
+                } catch (NumberFormatException e) {
+                    n = -1;
+                }
+                if (n <= 0 || n > Integer.MAX_VALUE) {
+                    err.println("Error: " + name + " needs a positive whole number: " + value);
+                    return null;
+                }
+                switch (name) {
+                    case "--max-frame-bytes" -> maxFrameBytes = (int) n;
+                    case "--max-block-chars" -> maxBlockChars = (int) n;
+                    case "--max-pending" -> maxPending = (int) n;
+                    case "--pending-ttl-seconds" -> pendingTtlMillis = n * 1000L;
+                    default -> {
+                        err.println("Error: Unknown proxy option: " + arg);
+                        printProxyHelp(err);
+                        return null;
+                    }
+                }
             } else if ("--report".equals(arg)) {
                 report = true;
             } else if ("--dry-run".equals(arg)) {
@@ -667,7 +864,8 @@ public class McpProxy {
             }
         }
 
-        return new ProxyConfig(minChars, Collections.unmodifiableSet(exclude), encoding, encodingName, report, dryRun, Collections.unmodifiableList(serverCmd));
+        return new ProxyConfig(minChars, Collections.unmodifiableSet(exclude), encoding, encodingName, report, dryRun,
+                Collections.unmodifiableList(serverCmd), maxFrameBytes, maxBlockChars, maxPending, pendingTtlMillis);
     }
 
     public static void printProxyHelp(PrintStream out) {
@@ -680,6 +878,10 @@ public class McpProxy {
         out.println("  --encoding <o200k_base|cl100k_base> Tokenizer encoding (default: o200k_base)");
         out.println("  --report                       Print tool savings report to stderr on exit");
         out.println("  --dry-run                      Measure and report but forward everything unchanged");
+        out.println("  --max-frame-bytes <N>          Messages longer than this pass through unparsed (default: 8388608)");
+        out.println("  --max-block-chars <N>          Text blocks longer than this are never rewritten (default: 1000000)");
+        out.println("  --max-pending <N>              Most tool calls awaiting a response (default: 1024)");
+        out.println("  --pending-ttl-seconds <N>      Responses later than this pass through unchanged (default: 600)");
         out.println("  --                             Command separator (required; child command follows)");
     }
 
