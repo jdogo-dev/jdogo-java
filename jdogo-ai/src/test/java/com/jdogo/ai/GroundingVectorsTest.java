@@ -28,7 +28,7 @@ class GroundingVectorsTest {
         if (Boolean.TRUE.equals(o.get("grounded"))) b.groundCounts(true);
         if (o.get("id_column") instanceof String s) b.idColumn(s);
         if (o.get("ground_max_rows") instanceof Number n) b.groundMaxRows(n.intValue());
-        if (Boolean.TRUE.equals(o.get("number_rows"))) b.numberRows(true);
+        if (o.get("number_rows") instanceof Boolean nr) b.numberRows(nr);
         return b.build();
     }
 
