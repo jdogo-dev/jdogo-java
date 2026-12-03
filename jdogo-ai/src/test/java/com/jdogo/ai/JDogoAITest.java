@@ -227,13 +227,13 @@ public class JDogoAITest {
         // Concrete notes name each column: live traces showed models puzzling over the abstract 'col$S' line.
         assertEquals("Data is a CSV table of 2 rows: the first line (after '@') names the columns, then one row per line."
                 + " 'col=V' means every row has value V; that column is not repeated in the rows."
-                + " Header 'email$@acme.io' is column email: add '@acme.io' after each value."
-                + " Header 'code^SKU-' is column code: add 'SKU-' before each value. '~' is null.", rich);
+                + " In column email (header 'email$@acme.io'), every value ends with '@acme.io'; the rows leave that part out."
+                + " In column code (header 'code^SKU-'), every value starts with 'SKU-'; the rows leave that part out. '~' is null.", rich);
         String nested = JDogoAI.instructionFor("@order_id,customer{id,city},items[]{sku,qty}\nO1,C1,Paris,[S1,1;S2,2]");
         assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: order_id, id, city, items."
                 + " items is a list in [ ] with one entry per ';'; each entry is sku,qty.", nested);
         assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: id, meta, tags."
-                + " meta is written as (a,b), left empty when missing. Header 'p^\"x,y\"' is column p: add 'x,y' before each value."
+                + " meta is written as (a,b), left empty when missing. In column p (header 'p^\"x,y\"'), every value starts with 'x,y'; the rows leave that part out."
                 + " tags is a list in [ ] with one entry per ';'; each entry is (t,p) or ~.",
                 JDogoAI.instructionFor("@id,meta?{a,b},tags[]?{t,p^\"x,y\"}\n1,(2,3),[(u,v)]"));
         // A header it cannot parse falls back to the generic line instead of failing.

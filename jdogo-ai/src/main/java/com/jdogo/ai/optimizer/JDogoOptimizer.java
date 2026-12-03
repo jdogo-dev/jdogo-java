@@ -30,6 +30,10 @@ public class JDogoOptimizer {
     public static final String REASON_INSTRUCTION = "instruction costs more than it saves";
     public static final String REASON_JSON_SMALLER = "json has fewer tokens";
     public static final String REASON_NO_LOSSLESS = "no other format round-trips";
+    /** Receipt {@code rejected[].reason}: the format's output did not decode back to the input. */
+    public static final String REJECT_NOT_LOSSLESS = "does not round-trip";
+    /** Receipt {@code rejected[].reason} prefix: the encoder threw; the exception class follows. */
+    public static final String REJECT_ENCODE_ERROR = "encode error";
 
     /** Candidates are always tried and listed in this order, so ties resolve the same way everywhere. */
     private static final List<FormatMode> ORDER = List.of(FormatMode.COMPACT, FormatMode.TYPED,
@@ -129,6 +133,7 @@ public class JDogoOptimizer {
 
         // 2. Encode and measure each allowed format; drop any that does not decode back to the input
         List<Candidate> candidates = new ArrayList<>();
+        List<Map<String, Object>> rejected = new ArrayList<>();
         boolean dropped = false;
         for (FormatMode mode : allowedFormats) {
             try {
@@ -137,6 +142,7 @@ public class JDogoOptimizer {
                 long latencyNs = System.nanoTime() - start;
                 if (mode != FormatMode.JSON && expected != null && !roundTrips(mode, payload, expected)) {
                     dropped = true;
+                    rejected.add(rejection(mode, REJECT_NOT_LOSSLESS));
                     continue;
                 }
                 int tokens = mode == FormatMode.JSON ? baseTokens : ModelTokenizer.countTokens(payload, encoding);
@@ -145,11 +151,12 @@ public class JDogoOptimizer {
                         payload.getBytes(StandardCharsets.UTF_8).length, latencyNs));
             } catch (Exception e) {
                 dropped = true;
+                rejected.add(rejection(mode, REJECT_ENCODE_ERROR + ": " + e.getClass().getSimpleName()));
             }
         }
         if (candidates.isEmpty()) {
             Candidate json = new Candidate(FormatMode.JSON, jsonPayload, baseTokens, 0, baseBytes, 0);
-            return build(json, List.of(json), REASON_NO_LOSSLESS, "json", baseTokens, baseBytes, tokenizerLabel,
+            return build(json, List.of(json), rejected, REASON_NO_LOSSLESS, "json", baseTokens, baseBytes, tokenizerLabel,
                     "No allowed format could encode this value losslessly; falling back to JSON");
         }
 
@@ -165,10 +172,18 @@ public class JDogoOptimizer {
         String explanation = String.format(Locale.US,
                 "Selected %s using strategy %s: %d tokens + %d instruction vs JSON %d; %d bytes vs JSON %d",
                 winner.mode, strategy, winner.tokens, winner.instruction, baseTokens, winner.bytes, baseBytes);
-        return build(winner, candidates, reason, fellBack ? "json" : null, baseTokens, baseBytes, tokenizerLabel, explanation);
+        return build(winner, candidates, rejected, reason, fellBack ? "json" : null, baseTokens, baseBytes, tokenizerLabel, explanation);
     }
 
-    private OptimizedPayload build(Candidate winner, List<Candidate> candidates, String reason, String fallback,
+    private static Map<String, Object> rejection(FormatMode mode, String why) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("format", name(mode));
+        m.put("reason", why);
+        return m;
+    }
+
+    private OptimizedPayload build(Candidate winner, List<Candidate> candidates, List<Map<String, Object>> rejected,
+                                   String reason, String fallback,
                                    int baseTokens, int baseBytes, String tokenizerLabel, String explanation) {
         List<Map<String, Object>> candidateList = new ArrayList<>();
         int instructionTokens = 0;
@@ -191,6 +206,13 @@ public class JDogoOptimizer {
         receipt.put("savedPercent", round1(baseTokens > 0 ? saved * 100.0 / baseTokens : 0.0));
         receipt.put("fallback", fallback);
         receipt.put("encodeMs", Math.round(winner.latencyNs / 10_000.0) / 100.0);
+        // Formats that were tried and dropped, each with the reason
+        receipt.put("rejected", List.copyOf(rejected));
+        if (tokenBudget > 0) {
+            // The budget is best effort: the smallest lossless candidate is chosen, and it can still be over.
+            receipt.put("budgetTokens", tokenBudget);
+            receipt.put("overBudget", winner.total() > tokenBudget);
+        }
 
         double tokenReduction = baseTokens > 0 ? ((baseTokens - winner.tokens) / (double) baseTokens) * 100.0 : 0.0;
         double byteReduction = baseBytes > 0 ? ((baseBytes - winner.bytes) / (double) baseBytes) * 100.0 : 0.0;

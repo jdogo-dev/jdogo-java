@@ -149,7 +149,8 @@ public final class JDogoAI {
         if (opts.plainCsv() && isPlainTable(body)) {
             return "Data:\n" + body.substring(1) + "\n\nQuestion: " + (qToUse.isEmpty() ? question : qToUse);
         }
-        return OptimizationResult.layoutCounted(instructionFor(body), body, qToUse.isEmpty() ? question : qToUse);
+        return OptimizationResult.layoutCounted(instructionFor(body), body, qToUse.isEmpty() ? question : qToUse,
+                opts.numberRows());
     }
 
     /**
@@ -277,9 +278,10 @@ public final class JDogoAI {
                 notes.add(s.name + " is a list in [ ] with one entry per ';'; each entry is "
                         + (s.wrapped ? "(" + String.join(",", sub) + ") or ~" : String.join(",", sub)) + ".");
             } else if (s.prefix != null || s.suffix != null) {
-                String add = s.prefix != null && s.suffix != null ? "add '" + s.prefix + "' before and '" + s.suffix + "' after each value."
-                        : s.prefix != null ? "add '" + s.prefix + "' before each value." : "add '" + s.suffix + "' after each value.";
-                notes.add("Header '" + s.raw + "' is column " + s.name + ": " + add);
+                // Describe the column, not a task: told to "add" text, some models narrate doing it instead of answering.
+                String what = s.prefix != null && s.suffix != null ? "starts with '" + s.prefix + "' and ends with '" + s.suffix + "'"
+                        : s.prefix != null ? "starts with '" + s.prefix + "'" : "ends with '" + s.suffix + "'";
+                notes.add("In column " + s.name + " (header '" + s.raw + "'), every value " + what + "; the rows leave that part out.");
             }
         }
         return nested;
