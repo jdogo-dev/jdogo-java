@@ -4,6 +4,9 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **MCP proxy keeps every byte it does not rewrite.** A rewrite used to re-serialise the whole response, so other values changed spelling (`1e3` became `1E+3`, `1.50` became `1.5`, `-0` became `0`, `\/` became `/`). Now only the rewritten `text` values are replaced and `_meta.jdogo` is added; the rest of the response stays as the server sent it. Decisions and savings are unchanged (`measure_mcp_proxy.py`: the same report before and after).
+- **Shared proxy vectors:** `McpProxyVectorsTest` replays the 32 sessions of spec 2.4's `mcp_proxy_vectors.json` byte for byte, including payload text that tries to add instructions. The `spec/` pin moves to the spec 2.4 draft.
+
 ## [2.4.0] - 2026-12-03
 
 Implements spec 2.3.0. Every change below comes from the December 2026 model benchmark: 5 current models answered 1,009 questions each, and a held-out set checked the results on data no prompt was tuned on.
