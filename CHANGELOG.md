@@ -4,6 +4,10 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **MCP proxy keeps every byte it does not rewrite.** A rewrite used to re-serialise the whole response, so other values changed spelling (`1e3` became `1E+3`, `1.50` became `1.5`, `-0` became `0`, `\/` became `/`). Now only the rewritten `text` values are replaced and `_meta.jdogo` is added; the rest of the response stays as the server sent it. Decisions and savings are unchanged (`measure_mcp_proxy.py`: the same report before and after).
+- **MCP proxy rewrites only values every reader holds exactly:** a decimal a double gives back exactly is used as that double (so `1e3` is written `1000`, as in the other SDKs, not `1E+3`); a decimal no double holds, or an object key JavaScript would reorder (`"1001"`), keeps its block untouched. `DocEscaper.jsNumber` is public.
+- **Shared proxy vectors:** `McpProxyVectorsTest` replays the 37 sessions of spec 2.4's `mcp_proxy_vectors.json` byte for byte, including payload text that tries to add instructions. The `spec/` pin moves to the spec 2.4 draft.
+
 ## [2.4.1] - 2026-12-04
 
 - **MCP proxy no longer drops text after a JSON value.** A tool result whose text block was a JSON value followed by more text, such as `[...] (showing 24 of 500 users)`, was rewritten from the JSON alone, and the rest was lost (2.1.0 to 2.4.0). Such blocks now pass through unchanged. If you run `jdogo-cli mcp proxy`, upgrade.

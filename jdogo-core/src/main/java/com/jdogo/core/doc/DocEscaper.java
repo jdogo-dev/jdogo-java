@@ -262,7 +262,8 @@ public final class DocEscaper {
         return bd;
     }
 
-    static String jsNumber(double d) {
+    /** The number as ECMAScript writes it (the shortest digits that read back as the same double). */
+    public static String jsNumber(double d) {
         java.math.BigDecimal bd = shortest(Math.abs(d));
         String digits = bd.unscaledValue().toString();
         int k = digits.length();

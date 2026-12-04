@@ -13,6 +13,7 @@ import com.jdogo.core.doc.DocCodec;
 
 import java.io.*;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -325,6 +326,7 @@ public class McpProxy {
 
             ArrayNode contentArray = (ArrayNode) contentNode;
             boolean rewrittenAny = false;
+            List<BlockEdit> edits = new ArrayList<>();
 
             for (int i = 0; i < contentArray.size(); i++) {
                 JsonNode block = contentArray.get(i);
@@ -364,10 +366,10 @@ public class McpProxy {
                     continue;
                 }
 
-                Object value;
-                try {
-                    value = MAPPER.treeToValue(parsedJson, Object.class);
-                } catch (Exception e) {
+                // The values every JDogo reader can hold: integers exact, a decimal only when a double
+                // gives it back exactly, keys in their order. Anything else is not rewritten (rule 3.2).
+                Object value = portableValue(parsedJson);
+                if (value == null) {
                     continue;
                 }
 
@@ -411,39 +413,82 @@ public class McpProxy {
                 rewrittenAny = true;
 
                 if (!state.config().dryRun()) {
-                    ObjectNode blockObj = (ObjectNode) block;
-                    // 5. The new text is instructionFor(jdogo) + "\n" + jdogo
-                    blockObj.put("text", replacement);
-
-                    // 6. Add per-block _meta: {"jdogo": {"jsonTokens": N, "jdogoTokens": N, "instructionTokens": N, "savedTokens": N, "tokenizer": "..."}}
-                    ObjectNode metaNode;
-                    if (blockObj.has("_meta") && blockObj.get("_meta").isObject()) {
-                        metaNode = (ObjectNode) blockObj.get("_meta");
-                    } else {
-                        metaNode = blockObj.putObject("_meta");
-                    }
-
-                    ObjectNode jdogoMeta = metaNode.putObject("jdogo");
-                    jdogoMeta.put("jsonTokens", jsonTokens);
-                    jdogoMeta.put("jdogoTokens", jdogoTokens);
-                    jdogoMeta.put("instructionTokens", instructionTokens);
-                    jdogoMeta.put("savedTokens", savedTokens);
-                    jdogoMeta.put("tokenizer", state.config().encodingName());
+                    // 5. The new text is instructionFor(jdogo) + "\n" + jdogo, and the block gains
+                    // _meta.jdogo = {"jsonTokens", "jdogoTokens", "instructionTokens", "savedTokens", "tokenizer"}
+                    String meta = "{\"jsonTokens\":" + jsonTokens + ",\"jdogoTokens\":" + jdogoTokens
+                            + ",\"instructionTokens\":" + instructionTokens + ",\"savedTokens\":" + savedTokens
+                            + ",\"tokenizer\":" + jsonString(state.config().encodingName()) + "}";
+                    edits.add(new BlockEdit(i, replacement, meta));
                 }
             }
 
-            // 7. A response with at least one rewritten block is reserialised once, on one line.
-            // Every other response stays as the original bytes.
-            if (rewrittenAny && !state.config().dryRun()) {
-                return MAPPER.writeValueAsString(root);
-            } else {
-                return line;
+            // 6. Only the rewritten text values change and _meta.jdogo is added: every other byte of the
+            // response is kept as it came (number spelling, escapes, spacing, key order). A response that
+            // cannot be spliced safely is forwarded unchanged.
+            if (rewrittenAny && !edits.isEmpty()) {
+                String spliced = Splice.apply(line, edits);
+                return spliced != null ? spliced : line;
             }
+            return line;
 
         } catch (Throwable t) {
             System.err.println("McpProxy: error rewriting response: " + t.getMessage());
             return line;
         }
+    }
+
+    private static final java.util.regex.Pattern ARRAY_INDEX = java.util.regex.Pattern.compile("0|[1-9][0-9]{0,9}");
+
+    /**
+     * The parsed JSON as values every JDogo implementation holds exactly, or null when some value can't be:
+     * integers become Long or BigInteger; a decimal becomes a Double only when the double's shortest spelling
+     * is the same decimal (so 1e3 is 1000.0 and 0.1 is 0.1, but 12345678901234567890.123456789 is refused);
+     * an object key that JavaScript would move to the front (an array index such as "2") is refused, since a
+     * JavaScript reader could not keep the key order.
+     */
+    static Object portableValue(JsonNode n) {
+        try {
+            return portable(n);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static Object portable(JsonNode n) {
+        if (n.isObject()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (Iterator<Map.Entry<String, JsonNode>> it = n.fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                String k = e.getKey();
+                if (ARRAY_INDEX.matcher(k).matches() && Long.parseLong(k) <= 4294967294L) {
+                    throw new IllegalArgumentException("array-index key");
+                }
+                m.put(k, portable(e.getValue()));
+            }
+            return m;
+        }
+        if (n.isArray()) {
+            List<Object> l = new ArrayList<>(n.size());
+            for (JsonNode x : n) l.add(portable(x));
+            return l;
+        }
+        if (n.isIntegralNumber()) {
+            BigInteger b = n.bigIntegerValue();
+            return b.bitLength() <= 63 ? (Object) b.longValue() : b;
+        }
+        if (n.isNumber()) {
+            BigDecimal bd = n.decimalValue();
+            double d = bd.doubleValue();
+            if (Double.isInfinite(d) || Double.isNaN(d)) throw new IllegalArgumentException("out of range");
+            if (new BigDecimal(com.jdogo.core.doc.DocEscaper.jsNumber(d)).compareTo(bd) != 0) {
+                throw new IllegalArgumentException("not a double");
+            }
+            return d;
+        }
+        if (n.isTextual()) return n.textValue();
+        if (n.isBoolean()) return n.booleanValue();
+        if (n.isNull()) return null; // inside a container; the top level is always an object or array
+        throw new IllegalArgumentException("unsupported node");
     }
 
     /** Same JSON value: numbers equal as decimals, objects with the same keys in the same order. */
@@ -467,6 +512,180 @@ public class McpProxy {
             return true;
         }
         return a.equals(b);
+    }
+
+    /** One rewritten block: its index in result.content, the new text, and the _meta.jdogo object. */
+    record BlockEdit(int index, String text, String metaJdogo) {}
+
+    /**
+     * A JSON string as ECMAScript's JSON.stringify writes it: quotes, backslash and the short escapes
+     * (\\b \\f \\n \\r \\t), other control characters and lone surrogates as lowercase \\u00xx; everything
+     * else as it is. Every proxy implementation writes replacement text this way, so the bytes match.
+     */
+    static String jsonString(String v) {
+        StringBuilder sb = new StringBuilder(v.length() + 16).append('"');
+        for (int i = 0; i < v.length(); i++) {
+            char ch = v.charAt(i);
+            switch (ch) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    boolean lone = Character.isHighSurrogate(ch) ? !(i + 1 < v.length() && Character.isLowSurrogate(v.charAt(i + 1)))
+                            : Character.isLowSurrogate(ch) && !(i > 0 && Character.isHighSurrogate(v.charAt(i - 1)));
+                    if (ch < 0x20 || lone) sb.append(String.format("\\u%04x", (int) ch));
+                    else sb.append(ch);
+                }
+            }
+        }
+        return sb.append('"').toString();
+    }
+
+    /**
+     * Finds, in the original response text, the spans the edits touch (each block's "text" value, its "_meta"
+     * value, and its closing brace) and rewrites only those. Returns null if the text does not have the shape
+     * the tree had, so the caller forwards the message unchanged.
+     */
+    static final class Splice {
+        private final String s;
+
+        private Splice(String s) { this.s = s; }
+
+        static String apply(String line, List<BlockEdit> edits) {
+            try {
+                return new Splice(line).run(edits);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        /** A member of an object: decoded key, value start and end (exclusive). */
+        private record Member(String key, int start, int end) {}
+
+        private String run(List<BlockEdit> edits) {
+            int root = ws(0);
+            Member result = member(root, "result");
+            Member content = member(result.start(), "content");
+            List<int[]> elements = elements(content.start());
+            // [position, end, insertion]: replace s[position, end) with insertion; applied from the end
+            List<Object[]> ops = new ArrayList<>();
+            for (BlockEdit e : edits) {
+                int[] el = elements.get(e.index());
+                List<Member> ms = members(el[0]);
+                Member text = find(ms, "text");
+                Member meta = find(ms, "_meta");
+                ops.add(new Object[] {text.start(), text.end(), jsonString(e.text())});
+                if (meta != null && s.charAt(meta.start()) == '{') {
+                    List<Member> mm = members(meta.start());
+                    int close = meta.end() - 1;
+                    ops.add(new Object[] {close, close, (mm.isEmpty() ? "" : ",") + "\"jdogo\":" + e.metaJdogo()});
+                } else if (meta != null) {
+                    ops.add(new Object[] {meta.start(), meta.end(), "{\"jdogo\":" + e.metaJdogo() + "}"});
+                } else {
+                    int close = el[1] - 1;
+                    ops.add(new Object[] {close, close, ",\"_meta\":{\"jdogo\":" + e.metaJdogo() + "}"});
+                }
+            }
+            ops.sort((a, b) -> Integer.compare((int) b[0], (int) a[0]));
+            StringBuilder out = new StringBuilder(s);
+            for (Object[] op : ops) out.replace((int) op[0], (int) op[1], (String) op[2]);
+            return out.toString();
+        }
+
+        private static Member find(List<Member> ms, String key) {
+            for (Member m : ms) if (m.key().equals(key)) return m;
+            return null;
+        }
+
+        private Member member(int objStart, String key) {
+            Member m = find(members(objStart), key);
+            if (m == null) throw new IllegalStateException("no " + key);
+            return m;
+        }
+
+        private int ws(int i) {
+            while (i < s.length() && (s.charAt(i) == ' ' || s.charAt(i) == '\t' || s.charAt(i) == '\n' || s.charAt(i) == '\r')) i++;
+            return i;
+        }
+
+        private List<Member> members(int i) {
+            if (s.charAt(i) != '{') throw new IllegalStateException("not an object");
+            List<Member> out = new ArrayList<>();
+            i = ws(i + 1);
+            if (s.charAt(i) == '}') return out;
+            while (true) {
+                int keyEnd = skip(i);
+                String key;
+                try {
+                    key = MAPPER.readValue(s.substring(i, keyEnd), String.class);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                i = ws(keyEnd);
+                if (s.charAt(i) != ':') throw new IllegalStateException("expected :");
+                int vs = ws(i + 1);
+                int ve = skip(vs);
+                out.add(new Member(key, vs, ve));
+                i = ws(ve);
+                if (s.charAt(i) == ',') { i = ws(i + 1); continue; }
+                if (s.charAt(i) == '}') return out;
+                throw new IllegalStateException("expected , or }");
+            }
+        }
+
+        /** The [start, end) of each element of the array starting at i. */
+        private List<int[]> elements(int i) {
+            if (s.charAt(i) != '[') throw new IllegalStateException("not an array");
+            List<int[]> out = new ArrayList<>();
+            i = ws(i + 1);
+            if (s.charAt(i) == ']') return out;
+            while (true) {
+                int end = skip(i);
+                out.add(new int[] {i, end});
+                i = ws(end);
+                if (s.charAt(i) == ',') { i = ws(i + 1); continue; }
+                if (s.charAt(i) == ']') return out;
+                throw new IllegalStateException("expected , or ]");
+            }
+        }
+
+        /** The end (exclusive) of the JSON value starting at i. */
+        private int skip(int i) {
+            char c = s.charAt(i);
+            if (c == '"') {
+                int j = i + 1;
+                while (true) {
+                    char d = s.charAt(j);
+                    if (d == '\\') j += 2;
+                    else if (d == '"') return j + 1;
+                    else j++;
+                }
+            }
+            if (c == '{' || c == '[') {
+                char close = c == '{' ? '}' : ']';
+                int j = ws(i + 1);
+                if (s.charAt(j) == close) return j + 1;
+                while (true) {
+                    if (c == '{') {
+                        j = ws(skip(j));
+                        if (s.charAt(j) != ':') throw new IllegalStateException("expected :");
+                        j = ws(j + 1);
+                    }
+                    j = ws(skip(j));
+                    if (s.charAt(j) == ',') { j = ws(j + 1); continue; }
+                    if (s.charAt(j) == close) return j + 1;
+                    throw new IllegalStateException("bad container");
+                }
+            }
+            int j = i;
+            while (j < s.length() && "{}[],: \t\r\n".indexOf(s.charAt(j)) < 0) j++;
+            if (j == i) throw new IllegalStateException("empty value");
+            return j;
+        }
     }
 
     /**
