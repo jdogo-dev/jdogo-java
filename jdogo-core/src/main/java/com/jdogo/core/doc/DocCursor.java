@@ -28,6 +28,8 @@ public class DocCursor {
     }
 
     public void expect(char c) {
+        // Windows line endings: "\r\n" between lines reads as "\n" (spec 2.0 section 1), as in the other SDKs.
+        if (c == '\n' && p + 1 < s.length() && s.charAt(p) == '\r' && s.charAt(p + 1) == '\n') p++;
         if (eof() || s.charAt(p) != c) throw err("expected '" + c + "'");
         p++;
     }

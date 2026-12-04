@@ -50,6 +50,17 @@ class DocCodecTest {
     // ------------------------------------------------------------ curated edge cases
 
     @Test
+    void windowsLineEndingsBetweenRows() {
+        // Spec 2.0 section 1: a reader accepts "\n" or "\r\n" between lines; Python, TypeScript, Go, Dart and Swift do.
+        for (String lf : List.of("@a,b\n1,2\n3,4", "@{}a\nk1,1\nk2,2", "@=a,b\n1,x", "@[]\n1,2\n3,4", "@a,o?{x}\n1,(2)\n2,~")) {
+            String crlf = lf.replace("\n", "\r\n");
+            assertThat(DocCodec.decode(crlf)).as(crlf).isEqualTo(DocCodec.decode(lf));
+            assertThat(DocCodec.decode(crlf + "\r\n")).as(crlf).isEqualTo(DocCodec.decode(lf));
+        }
+        assertThatThrownBy(() -> DocCodec.decode("@a\r1\r2")).isInstanceOf(IllegalArgumentException.class); // a lone \r is not a line end
+    }
+
+    @Test
     void scalarsAndEmpties() {
         for (Object v : new Object[]{null, "", " ", "x", "42", 42, 3.5, true, false, "null", "true", "~", "@x", "a,b|c", "q\"uote", "line\nbreak",
                 new ArrayList<>(), new LinkedHashMap<>(), List.of(List.of()), List.of(new LinkedHashMap<>(), new LinkedHashMap<>()),
