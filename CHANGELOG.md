@@ -4,6 +4,10 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-04
+
+- **MCP proxy no longer drops text after a JSON value.** A tool result whose text block was a JSON value followed by more text, such as `[...] (showing 24 of 500 users)`, was rewritten from the JSON alone, and the rest was lost (2.1.0 to 2.4.0). Such blocks now pass through unchanged. If you run `jdogo-cli mcp proxy`, upgrade.
+
 ## [2.4.0] - 2026-12-03
 
 Implements spec 2.3.0. Every change below comes from the December 2026 model benchmark: 5 current models answered 1,009 questions each, and a held-out set checked the results on data no prompt was tuned on.

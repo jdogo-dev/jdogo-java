@@ -44,6 +44,25 @@ class McpProxyLimitsTest {
                 + MAPPER.writeValueAsString(text) + "}]}}";
     }
 
+    // --- text after the JSON value (2.4.1) ----------------------------------------------------
+
+    /** 2.4.0 rewrote "[...] (showing 24 of 500)" from the array alone and dropped the note. */
+    @Test
+    void textAfterTheJsonValueIsNeverDropped() throws Exception {
+        for (String tail : new String[] {" (showing 24 of 500 users)", "\n[{\"id\":99}]", " {}", "\nok"}) {
+            McpProxy.ProxyState st = new McpProxy.ProxyState(config(McpProxy.DEFAULT_MAX_FRAME_BYTES,
+                    McpProxy.DEFAULT_MAX_BLOCK_CHARS, McpProxy.DEFAULT_MAX_PENDING_CALLS, McpProxy.DEFAULT_PENDING_TTL_MILLIS));
+            McpProxy.trackClientLine(st, call(1));
+            String line = result(1, rowsJson(40) + tail);
+            assertThat(McpProxy.rewriteServerLine(st, line)).as("tail " + tail).isSameAs(line);
+        }
+        // the same rows without a tail are still rewritten
+        McpProxy.ProxyState st = new McpProxy.ProxyState(config(McpProxy.DEFAULT_MAX_FRAME_BYTES,
+                McpProxy.DEFAULT_MAX_BLOCK_CHARS, McpProxy.DEFAULT_MAX_PENDING_CALLS, McpProxy.DEFAULT_PENDING_TTL_MILLIS));
+        McpProxy.trackClientLine(st, call(1));
+        assertThat(McpProxy.rewriteServerLine(st, result(1, rowsJson(40)))).contains("\"jdogo\"");
+    }
+
     // --- frames -------------------------------------------------------------------------------
 
     @Test
