@@ -2709,7 +2709,7 @@ public final class DocCodec {
             skipWs(c, false);
         } else {
             int st = c.p;
-            while (!c.eof() && "{[?=@+^$,}\n".indexOf(c.peek()) < 0) c.p++;
+            while (!c.eof() && "{[?=@+^$,}\n\r".indexOf(c.peek()) < 0) c.p++;
             int end = trimEnd(c.s, st, c.p);
             // An empty name is written quoted (""); a bare one is a broken header ("@", "@{}", "@a{}", "@,b"),
             // rejected as the Python and TypeScript decoders reject it.
@@ -2770,7 +2770,7 @@ public final class DocCodec {
                             f.prefix = readQuoted(c);
                         } else {
                             int st = c.p;
-                            while (!c.eof() && "+,}\n;$".indexOf(c.peek()) < 0) c.p++;
+                            while (!c.eof() && "+,}\n\r;$".indexOf(c.peek()) < 0) c.p++;
                             f.prefix = c.s.substring(st, trimEnd(c.s, st, c.p));
                         }
                     } else if (mod == '$') {
@@ -2780,7 +2780,7 @@ public final class DocCodec {
                             f.suffix = readQuoted(c);
                         } else {
                             int st = c.p;
-                            while (!c.eof() && "+,}\n;^".indexOf(c.peek()) < 0) c.p++;
+                            while (!c.eof() && "+,}\n\r;^".indexOf(c.peek()) < 0) c.p++;
                             f.suffix = c.s.substring(st, trimEnd(c.s, st, c.p));
                         }
                     } else if (mod == '+') {
