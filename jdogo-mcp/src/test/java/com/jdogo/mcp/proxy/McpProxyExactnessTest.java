@@ -56,8 +56,14 @@ class McpProxyExactnessTest {
 
     @Test
     void numbersStayExact() throws Exception {
+        // A decimal no double holds (1.2345678901234567891) keeps its block untouched (spec 2.4 rule 3.2):
+        // JavaScript and Python readers would round it.
+        McpProxy.ProxyState first = state();
+        String noDouble = result(99, rows(",\"price\":1.2345678901234567891"), "");
+        McpProxy.trackClientLine(first, call(99));
+        assertThat(McpProxy.rewriteServerLine(first, noDouble)).isSameAs(noDouble);
+
         String[] fields = {
-                ",\"price\":1.2345678901234567891",
                 ",\"n\":123456789012345678901234567890",
                 ",\"tiny\":1e-7,\"hundred\":1E+2",
                 ",\"zero\":-0,\"cents\":0.10",

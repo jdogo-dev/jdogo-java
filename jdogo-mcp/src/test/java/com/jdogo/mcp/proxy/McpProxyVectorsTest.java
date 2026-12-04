@@ -145,11 +145,23 @@ class McpProxyVectorsTest {
                         s(5, result(1, ROWS)))));
         out.add(new Case("non_json_text_untouched", "Text that is not a JSON object or array is forwarded byte for byte",
                 cfg(), List.of(c(0, call(1, "users")), s(5, result(1, "Plain text answer. ".repeat(40))))));
-        out.add(new Case("numbers_exact", "Long decimals and large integers keep every digit; 1.0 and 1 are the same value",
+        out.add(new Case("decimal_no_double_holds_untouched", "A block with a decimal that no double holds exactly is not rewritten: JavaScript and Python readers would round it",
                 cfg(), List.of(c(0, call(1, "users")), s(5, result(1, ROWS.replace("\"score\":50", "\"score\":12345678901234567890.123456789"))))));
+        out.add(new Case("decimals_as_doubles", "Decimals a double holds exactly are rewritten with the encoder's number spelling: 50.0 is 50, 1e3 is 1000, 1E-7 is 1e-7, -0.0 is 0",
+                cfg(), List.of(c(0, call(1, "users")), s(5, result(1, ROWS.replace("\"score\":50}", "\"score\":1.5}").replace("\"score\":57", "\"score\":50.0")
+                        .replace("\"score\":64", "\"score\":1e3").replace("\"score\":71", "\"score\":1E-7").replace("\"score\":78", "\"score\":-0.0")
+                        .replace("\"score\":85", "\"score\":0.1"))))));
+        out.add(new Case("big_integers_exact", "Integers beyond 2^53 and 2^63 keep every digit",
+                cfg(), List.of(c(0, call(1, "users")), s(5, result(1, ROWS.replace("\"id\":1,", "\"id\":9007199254740993,").replace("\"id\":2,", "\"id\":123456789012345678901234567890,"))))));
+        out.add(new Case("integer_like_keys_untouched", "A block with an object key that JavaScript would move to the front (an array index such as \"1001\") is not rewritten",
+                cfg(), List.of(c(0, call(1, "users")), s(5, result(1, "{\"1001\":" + ROWS + ",\"name\":\"by id\"}")))));
         out.add(new Case("second_block_only", "Each text block is decided on its own; an ineligible block stays as it was",
                 cfg(), List.of(c(0, call(1, "users")), s(5, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Found 24 users.\"},{\"type\":\"text\",\"text\":"
                         + json(ROWS) + "}]}}\n"))));
+        out.add(new Case("special_token_text", "Text that spells a tokenizer special token (<|endoftext|>) is counted, or the message passes through, the same way everywhere",
+                cfg(), List.of(c(0, call(1, "users")), s(5, result(1, ROWS.replace("\"User_2\"", "\"User_2 <|endoftext|>\""))))));
+        out.add(new Case("trailing_text_after_json_untouched", "Text with more after the JSON value (a note, a second value) is not rewritten: the rest would be lost",
+                cfg(), List.of(c(0, call(1, "users")), s(5, result(1, ROWS + " (showing 24 of 500 users)")))));
         // A rewrite changes only the text value and adds _meta.jdogo: every other byte stays as it came
         out.add(new Case("envelope_bytes_kept", "Number spellings, escapes and spaces elsewhere in the response are kept byte for byte",
                 cfg(), List.of(c(0, call(1, "users")), s(5, "{ \"jsonrpc\": \"2.0\", \"id\": 1, \"result\": { \"structuredContent\": {\"a\": 1e3, \"b\": 1.50, \"c\": -0, \"d\": 1E-7, \"e\": \"\\u00e9\\u001f\\/\\u2028\", \"f\": 100000000000000000000000}, \"content\": [ { \"type\": \"text\", \"text\": "
@@ -184,8 +196,9 @@ class McpProxyVectorsTest {
             {"3.1", "short_block_untouched", "error_response_untouched", "is_error_result_untouched", "excluded_tool_untouched",
                     "existing_meta_jdogo_untouched", "block_over_max_chars_untouched", "duplicate_keys_in_block_untouched",
                     "non_json_text_untouched", "second_block_only"},
-            {"3.2", "numbers_exact"},
-            {"3.3", "rewrites_a_table_result", "structured_content_kept", "second_block_only"},
+            {"3.1", "trailing_text_after_json_untouched"},
+            {"3.2", "decimal_no_double_holds_untouched", "decimals_as_doubles", "big_integers_exact", "integer_like_keys_untouched"},
+            {"3.3", "rewrites_a_table_result", "structured_content_kept", "second_block_only", "special_token_text"},
             {"3.4", "envelope_bytes_kept", "existing_meta_gains_jdogo", "empty_meta_gains_jdogo", "non_object_meta_replaced",
                     "structured_content_kept"},
             {"3.5", "dry_run_untouched"},

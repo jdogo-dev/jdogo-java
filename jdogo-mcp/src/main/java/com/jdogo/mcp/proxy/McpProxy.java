@@ -13,6 +13,7 @@ import com.jdogo.core.doc.DocCodec;
 
 import java.io.*;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -35,7 +36,10 @@ public class McpProxy {
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            // Text after the first JSON value is an error: otherwise "[...] (showing 24 of 500)" was rewritten
+            // from the array alone and the note was lost.
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** Default limits: a message above this many bytes is forwarded as it arrives, never parsed. */
     public static final int DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -362,10 +366,10 @@ public class McpProxy {
                     continue;
                 }
 
-                Object value;
-                try {
-                    value = MAPPER.treeToValue(parsedJson, Object.class);
-                } catch (Exception e) {
+                // The values every JDogo reader can hold: integers exact, a decimal only when a double
+                // gives it back exactly, keys in their order. Anything else is not rewritten (rule 3.2).
+                Object value = portableValue(parsedJson);
+                if (value == null) {
                     continue;
                 }
 
@@ -431,6 +435,60 @@ public class McpProxy {
             System.err.println("McpProxy: error rewriting response: " + t.getMessage());
             return line;
         }
+    }
+
+    private static final java.util.regex.Pattern ARRAY_INDEX = java.util.regex.Pattern.compile("0|[1-9][0-9]{0,9}");
+
+    /**
+     * The parsed JSON as values every JDogo implementation holds exactly, or null when some value can't be:
+     * integers become Long or BigInteger; a decimal becomes a Double only when the double's shortest spelling
+     * is the same decimal (so 1e3 is 1000.0 and 0.1 is 0.1, but 12345678901234567890.123456789 is refused);
+     * an object key that JavaScript would move to the front (an array index such as "2") is refused, since a
+     * JavaScript reader could not keep the key order.
+     */
+    static Object portableValue(JsonNode n) {
+        try {
+            return portable(n);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static Object portable(JsonNode n) {
+        if (n.isObject()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (Iterator<Map.Entry<String, JsonNode>> it = n.fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                String k = e.getKey();
+                if (ARRAY_INDEX.matcher(k).matches() && Long.parseLong(k) <= 4294967294L) {
+                    throw new IllegalArgumentException("array-index key");
+                }
+                m.put(k, portable(e.getValue()));
+            }
+            return m;
+        }
+        if (n.isArray()) {
+            List<Object> l = new ArrayList<>(n.size());
+            for (JsonNode x : n) l.add(portable(x));
+            return l;
+        }
+        if (n.isIntegralNumber()) {
+            BigInteger b = n.bigIntegerValue();
+            return b.bitLength() <= 63 ? (Object) b.longValue() : b;
+        }
+        if (n.isNumber()) {
+            BigDecimal bd = n.decimalValue();
+            double d = bd.doubleValue();
+            if (Double.isInfinite(d) || Double.isNaN(d)) throw new IllegalArgumentException("out of range");
+            if (new BigDecimal(com.jdogo.core.doc.DocEscaper.jsNumber(d)).compareTo(bd) != 0) {
+                throw new IllegalArgumentException("not a double");
+            }
+            return d;
+        }
+        if (n.isTextual()) return n.textValue();
+        if (n.isBoolean()) return n.booleanValue();
+        if (n.isNull()) return null; // inside a container; the top level is always an object or array
+        throw new IllegalArgumentException("unsupported node");
     }
 
     /** Same JSON value: numbers equal as decimals, objects with the same keys in the same order. */
