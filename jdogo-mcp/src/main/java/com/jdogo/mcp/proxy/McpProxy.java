@@ -35,7 +35,10 @@ public class McpProxy {
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            // Text after the first JSON value is an error: otherwise "[...] (showing 24 of 500)" was rewritten
+            // from the array alone and the note was lost (2.4.0).
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** Default limits: a message above this many bytes is forwarded as it arrives, never parsed. */
     public static final int DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024;
