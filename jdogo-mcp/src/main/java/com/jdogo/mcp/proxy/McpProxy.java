@@ -38,7 +38,7 @@ public class McpProxy {
             .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             // Text after the first JSON value is an error: otherwise "[...] (showing 24 of 500)" was rewritten
-            // from the array alone and the note was lost.
+            // from the array alone and the note was lost (2.4.0).
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** Default limits: a message above this many bytes is forwarded as it arrives, never parsed. */
