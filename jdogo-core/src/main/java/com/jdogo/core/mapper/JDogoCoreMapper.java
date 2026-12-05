@@ -118,8 +118,12 @@ public class JDogoCoreMapper implements JDogoMapper {
 
             FormatMode mode = config.getFormatMode();
             if (readCount > 0) {
-                String snippet = new String(headerBuf, 0, readCount).trim();
-                if (snippet.startsWith("!JDOGO/2 @mode TYPED") || snippet.contains("@mode TYPED")) {
+                String snippet = new String(headerBuf, 0, readCount);
+                if (snippet.startsWith("\uFEFF")) snippet = snippet.substring(1);
+                snippet = snippet.trim();
+                // Typed only when the text starts with the marker: a value elsewhere (a cell or a quoted string
+                // such as "!JDOGO/2 @mode TYPED") must not switch the reader to the typed format.
+                if (snippet.startsWith("!JDOGO/2 @mode TYPED")) {
                     mode = FormatMode.TYPED;
                 } else if (mode == FormatMode.ADAPTIVE) {
                     if (snippet.startsWith("{") && snippet.contains("\":")) {

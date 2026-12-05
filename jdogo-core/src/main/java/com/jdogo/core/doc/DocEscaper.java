@@ -68,7 +68,9 @@ public final class DocEscaper {
     public static boolean needsQuoteValue(String s, boolean inWrap, boolean top) {
         int n = s.length();
         if (n == 0 || edgeSpace(s)) return true;
-        if (top && s.charAt(0) == '@') return true;
+        // At the top level, text a reader would take for something else: a document header ('@'), a byte-order
+        // mark (dropped by every reader) or the typed marker ("!JDOGO/", read as typed JDogo).
+        if (top && (s.charAt(0) == '@' || s.charAt(0) == '\uFEFF' || s.startsWith("!JDOGO/"))) return true;
         for (int i = 0; i < n; i++) if (unsafeChar(s.charAt(i), inWrap)) return true;
         if (n == 1) {
             char c = s.charAt(0);
