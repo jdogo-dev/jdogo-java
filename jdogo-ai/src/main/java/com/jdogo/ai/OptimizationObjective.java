@@ -3,6 +3,7 @@ package com.jdogo.ai;
 /**
  * Optimization objectives for JDogoAI adaptive serialization.
  */
+@com.jdogo.api.Beta
 public enum OptimizationObjective {
     /**
      * Aggressively minimizes total LLM model-input tokens, utilizing schema hoisting,

@@ -14,6 +14,7 @@ import java.util.Locale;
  * Output tokens are taken as equal for both formats: live runs measured similar answer lengths, but
  * reasoning tokens vary by model, so the saving is on input only.
  */
+@com.jdogo.api.Beta
 public final class CostEstimator {
 
     private CostEstimator() {}
@@ -53,7 +54,7 @@ public final class CostEstimator {
     }
 
     public static Estimate estimate(Object data, String model, Pricing pricing, Traffic traffic) {
-        OptimizationResult r = JDogoAI.optimize(data, OptimizationOptions.builder()
+        OptimizationResult r = JDogoAI.analyze(data, OptimizationOptions.builder()
                 .model(model).question(traffic.question()).build());
         int qTokens = tokens(traffic.question(), model);
         // "Data:\n" before the payload and "\n\nQuestion: " before the question, for both formats.

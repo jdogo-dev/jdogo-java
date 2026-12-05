@@ -106,7 +106,7 @@ public class JDogoAskTest {
             return "NEED_ROWS";
         };
 
-        JDogoAI.AskResult res = JDogoAI.ask("Need rows question", SAMPLE_DATA, mockLlm, false);
+        JDogoAI.AskResult res = JDogoAI.ask("Need rows question", SAMPLE_DATA, mockLlm, JDogoAI.AskOptions.DEFAULT.withFallback(false));
         assertThat(prompts).hasSize(1);
         assertThat(res.answer()).isNull();
         assertThat(res.fallbackUsed()).isFalse();
@@ -140,7 +140,7 @@ public class JDogoAskTest {
             return "group by dept with count";
         };
 
-        JDogoAI.AskResult res = JDogoAI.ask("Which department has the most users?", SAMPLE_DATA, mockLlm, true, true);
+        JDogoAI.AskResult res = JDogoAI.ask("Which department has the most users?", SAMPLE_DATA, mockLlm, JDogoAI.AskOptions.DEFAULT.withGroupBy(true));
         assertThat(prompts).hasSize(1);
         assertThat(res.route()).isEqualTo("compute");
         assertThat(res.fallbackUsed()).isFalse();

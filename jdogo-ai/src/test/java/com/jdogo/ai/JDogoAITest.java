@@ -26,7 +26,7 @@ public class JDogoAITest {
             users.add(u);
         }
 
-        OptimizationResult result = JDogoAI.optimize(users, OptimizationOptions.builder()
+        OptimizationResult result = JDogoAI.analyze(users, OptimizationOptions.builder()
                 .model("gpt-4o")
                 .mode(OptimizationMode.AUTO)
                 .build());
@@ -43,7 +43,7 @@ public class JDogoAITest {
         // A single tiny scalar or record: format instructions overhead (approx 25 tokens) exceeds savings!
         Map<String, Object> single = Map.of("id", 1);
 
-        OptimizationResult result = JDogoAI.optimize(single, OptimizationOptions.builder()
+        OptimizationResult result = JDogoAI.analyze(single, OptimizationOptions.builder()
                 .model("gpt-4o")
                 .mode(OptimizationMode.AUTO)
                 .build());
@@ -57,12 +57,12 @@ public class JDogoAITest {
     public void testForceModes() {
         Map<String, Object> single = Map.of("id", 1, "status", "OK");
 
-        OptimizationResult forcedJson = JDogoAI.optimize(single, OptimizationOptions.builder()
+        OptimizationResult forcedJson = JDogoAI.analyze(single, OptimizationOptions.builder()
                 .mode(OptimizationMode.FORCE_JSON)
                 .build());
         assertEquals(FormatMode.JSON, forcedJson.selectedFormat());
 
-        OptimizationResult forcedCompact = JDogoAI.optimize(single, OptimizationOptions.builder()
+        OptimizationResult forcedCompact = JDogoAI.analyze(single, OptimizationOptions.builder()
                 .mode(OptimizationMode.FORCE_JDOGO)
                 .build());
         assertEquals(FormatMode.COMPACT, forcedCompact.selectedFormat());
@@ -85,7 +85,7 @@ public class JDogoAITest {
         }
 
         for (String modelId : List.of("google/gemini-2.5-flash", "anthropic/claude-haiku-5.5", "openai/gpt-4o-mini")) {
-            OptimizationResult res = JDogoAI.optimize(list, OptimizationOptions.builder()
+            OptimizationResult res = JDogoAI.analyze(list, OptimizationOptions.builder()
                     .model(modelId)
                     .policy(OptimizationPolicy.ACCURACY_FIRST)
                     .build());
@@ -118,14 +118,14 @@ public class JDogoAITest {
         String expectedLegiblePrompt = OptimizationResult.layoutCounted(JDogoAI.instructionFor(canonicalLegiblePayload), canonicalLegiblePayload, question);
 
         // Verify FORCE_JDOGO_STANDARD
-        OptimizationResult forceStd = JDogoAI.optimize(list, OptimizationOptions.builder()
+        OptimizationResult forceStd = JDogoAI.analyze(list, OptimizationOptions.builder()
                 .mode(OptimizationMode.FORCE_JDOGO_STANDARD)
                 .build());
         assertEquals(canonicalStandardPayload, forceStd.rawPayload());
 
         // Test across both validated commercial models and unvalidated models
         for (String modelId : List.of("google/gemini-2.5-flash", "anthropic/claude-haiku-5.5", "openai/gpt-4o-mini", "unvalidated-unknown/model-x")) {
-            OptimizationResult res = JDogoAI.optimize(list, OptimizationOptions.builder()
+            OptimizationResult res = JDogoAI.analyze(list, OptimizationOptions.builder()
                     .model(modelId)
                     .policy(OptimizationPolicy.ACCURACY_FIRST)
                     .build());
@@ -162,7 +162,7 @@ public class JDogoAITest {
             ledger.add(m);
         }
         for (String modelId : List.of("openai/gpt-4o-mini", "google/gemini-2.5-flash", "mistralai/mistral-large-4-0")) {
-            OptimizationResult res = JDogoAI.optimize(ledger, OptimizationOptions.builder()
+            OptimizationResult res = JDogoAI.analyze(ledger, OptimizationOptions.builder()
                     .model(modelId)
                     .policy(OptimizationPolicy.ACCURACY_FIRST)
                     .build());
@@ -174,7 +174,7 @@ public class JDogoAITest {
             assertTrue(res.formatPrompt("Q").contains("\n\nData (100 rows):\n@tx_id,"), res.formatPrompt("Q").substring(0, 200));
 
             // Opt-in: the same table uses no JDogo feature, so it goes out as plain CSV with no instruction.
-            OptimizationResult csv = JDogoAI.optimize(ledger, OptimizationOptions.builder()
+            OptimizationResult csv = JDogoAI.analyze(ledger, OptimizationOptions.builder()
                     .model(modelId).policy(OptimizationPolicy.ACCURACY_FIRST).plainCsv(true).build());
             assertTrue(csv.explanation().contains("PLAIN_CSV"), csv.explanation());
             assertEquals(res.rawPayload().substring(1), csv.rawPayload());
@@ -214,7 +214,7 @@ public class JDogoAITest {
             u.put("qty", i * 3);
             users.add(u);
         }
-        OptimizationResult r = JDogoAI.optimize(users, OptimizationOptions.builder().plainCsv(true).build());
+        OptimizationResult r = JDogoAI.analyze(users, OptimizationOptions.builder().plainCsv(true).build());
         assertFalse(r.explanation().contains("PLAIN_CSV"), r.explanation());
         assertEquals(com.jdogo.core.doc.DocCodec.decode(r.rawPayload()), JDogoAI.decodePayload(r.rawPayload()));
     }
@@ -259,7 +259,7 @@ public class JDogoAITest {
             m.put(extra[(i + 4) % extra.length], 100 + i);
             rows.add(m);
         }
-        OptimizationResult res = JDogoAI.optimize(rows, OptimizationOptions.builder().model("openai/gpt-4o-mini").build());
+        OptimizationResult res = JDogoAI.analyze(rows, OptimizationOptions.builder().model("openai/gpt-4o-mini").build());
         assertTrue(res.rawPayload().startsWith("@:event_id,type\nEVT-900000,click user=user_0 device=100\n"), res.rawPayload().substring(0, 60));
         String prompt = res.formatPrompt("How many?");
         assertTrue(prompt.startsWith("Data has 50 rows, one per line after the '@:' header line. Each row starts with event_id, type (comma-separated)"), prompt.substring(0, 120));
@@ -281,7 +281,7 @@ public class JDogoAITest {
         String aware = com.jdogo.core.doc.DocCodec.encodeLegibleKeys(people, q);
         assertTrue(blind.startsWith("@id,email$@acme.io"), blind.substring(0, 30));
         assertTrue(aware.startsWith("@id,email\n1,personb1@acme.io"), aware.substring(0, 40));
-        OptimizationResult res = JDogoAI.optimize(people, OptimizationOptions.builder()
+        OptimizationResult res = JDogoAI.analyze(people, OptimizationOptions.builder()
                 .model("openai/gpt-4o-mini").question(q).build());
         assertEquals(aware, res.rawPayload());
         assertTrue(res.formatPrompt(q).startsWith("Data is a CSV table of 30 rows:"), res.formatPrompt(q));
@@ -314,8 +314,8 @@ public class JDogoAITest {
         }
 
         String qCount = "How many users are in Legal? Respond with only the count.";
-        OptimizationResult optUngrounded = JDogoAI.optimize(users, OptimizationOptions.builder().groundCounts(false).build());
-        OptimizationResult optGrounded = JDogoAI.optimize(users, OptimizationOptions.builder().groundCounts(true).build());
+        OptimizationResult optUngrounded = JDogoAI.analyze(users, OptimizationOptions.builder().groundCounts(false).build());
+        OptimizationResult optGrounded = JDogoAI.analyze(users, OptimizationOptions.builder().groundCounts(true).build());
 
         String promptUngrounded = optUngrounded.formatPrompt(qCount);
         String promptGrounded = optGrounded.formatPrompt(qCount);
@@ -336,12 +336,12 @@ public class JDogoAITest {
             u.put("val", i);
             bigUsers.add(u);
         }
-        OptimizationResult optBig = JDogoAI.optimize(bigUsers, OptimizationOptions.builder().groundCounts(true).build());
+        OptimizationResult optBig = JDogoAI.analyze(bigUsers, OptimizationOptions.builder().groundCounts(true).build());
         assertFalse(optBig.formatPrompt(qCount).contains("Count: <number>"));
 
         // Table without ID
         List<Map<String, Object>> noId = List.of(Map.of("name", "A", "val", 1), Map.of("name", "B", "val", 2));
-        OptimizationResult optNoId = JDogoAI.optimize(noId, OptimizationOptions.builder().groundCounts(true).build());
+        OptimizationResult optNoId = JDogoAI.analyze(noId, OptimizationOptions.builder().groundCounts(true).build());
         assertFalse(optNoId.formatPrompt(qCount).contains("Count: <number>"));
 
         // Custom idColumn (with enough rows to select JDogo over JSON fallback)
@@ -349,12 +349,12 @@ public class JDogoAITest {
         for (int i = 1; i <= 10; i++) {
             custom.add(Map.of("sku", "SKU-" + i, "val", i));
         }
-        OptimizationResult optCustom = JDogoAI.optimize(custom, OptimizationOptions.builder().groundCounts(true).idColumn("sku").build());
+        OptimizationResult optCustom = JDogoAI.analyze(custom, OptimizationOptions.builder().groundCounts(true).idColumn("sku").build());
         assertTrue(optCustom.formatPrompt(qCount).contains("First list the sku of every matching row"));
 
         // Invalid idColumn throws IllegalArgumentException
         assertThrows(IllegalArgumentException.class, () -> {
-            JDogoAI.optimize(custom, OptimizationOptions.builder().groundCounts(true).idColumn("missing").build());
+            JDogoAI.analyze(custom, OptimizationOptions.builder().groundCounts(true).idColumn("missing").build());
         });
     }
 
