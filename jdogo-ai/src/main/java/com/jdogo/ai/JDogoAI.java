@@ -974,85 +974,109 @@ public final class JDogoAI {
     }
 
     private static AskResult askImpl(String question, Object data, LLMCaller llm, boolean fallbackEnabled, boolean allowGroupBy) {
-        String qClean = question != null ? question.trim() : "";
+        AskFlow flow = AskFlow.start(question, data, new AskOptions(fallbackEnabled, allowGroupBy));
+        while (!flow.done()) flow.reply(llm.call(flow.prompt()));
+        return flow.result();
+    }
 
-        // Step 1: Routing prompt with schema card
-        String routingPrompt = formatRoutingPrompt(qClean, data);
-        Object resp1 = llm.call(routingPrompt);
-        var entry1 = unpackLlmResponse(resp1);
-        String reply1 = entry1.getKey();
-        Map<String, Integer> tokens1 = entry1.getValue();
+    /**
+     * {@link #ask} as steps, without calling the model itself: {@link #prompt()} is the next prompt to send,
+     * {@link #reply(Object)} takes the model's answer, and once {@link #done()}, {@link #result()} is the
+     * {@link AskResult}. There are one or two steps. For callers that reach the model asynchronously, such as
+     * Kotlin's suspend {@code ask}; {@code JDogoAI.ask} is a loop over these steps and gives the same results.
+     *
+     * <pre>{@code
+     * AskFlow flow = AskFlow.start(question, rows, AskOptions.DEFAULT);
+     * while (!flow.done()) flow.reply(model.complete(flow.prompt()));
+     * AskResult res = flow.result();
+     * }</pre>
+     */
+    @com.jdogo.api.Beta
+    public static final class AskFlow {
+        private final String question;
+        private final Object data;
+        private final AskOptions options;
+        private String prompt;
+        private boolean routing = true;
+        private Map<String, Integer> tokens1;
+        private String expr;
+        private String fallbackReason;
+        private AskResult result;
 
-        // Check for NEED_ROWS
-        if (isNeedRows(reply1)) {
-            if (!fallbackEnabled) {
-                return new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1, Collections.emptyList(), null, 0);
-            }
-            String fallbackPrompt = formatQueryPrompt(qClean, data);
-            Object resp2 = llm.call(fallbackPrompt);
-            var entry2 = unpackLlmResponse(resp2);
-            return new AskResult(
-                    entry2.getKey(),
-                    "rows",
-                    null,
-                    mergeTokens(tokens1, entry2.getValue()),
-                    true,
-                    "need_rows",
-                    entry2.getKey(),
-                    Collections.emptyList(),
-                    null,
-                    0
-            );
+        private AskFlow(String question, Object data, AskOptions options) {
+            this.question = question != null ? question.trim() : "";
+            this.data = data;
+            this.options = options == null ? AskOptions.DEFAULT : options;
+            this.prompt = formatRoutingPrompt(this.question, data); // step 1: the schema card and the question
         }
 
-        // Check for valid compute expression
-        String expr = parseComputeAnswer(reply1);
-        String fallbackReason = null;
-        if (expr != null) {
-            if (!allowGroupBy && isGroupByQuery(expr)) {
-                fallbackReason = "group_by_disabled";
+        public static AskFlow start(String question, Object data, AskOptions options) {
+            return new AskFlow(question, data, options);
+        }
+
+        /** The prompt to send next; null once {@link #done()}. */
+        public String prompt() {
+            return result == null ? prompt : null;
+        }
+
+        public boolean done() {
+            return result != null;
+        }
+
+        /** The answer; throws until {@link #done()}. */
+        public AskResult result() {
+            if (result == null) throw new IllegalStateException("ask is not done: send prompt() and pass the reply to reply()");
+            return result;
+        }
+
+        /** The model's reply to {@link #prompt()}: a String, or a map with the content and token counts. */
+        public AskFlow reply(Object response) {
+            if (result != null) throw new IllegalStateException("ask is already done");
+            var entry = unpackLlmResponse(response);
+            if (routing) {
+                routing = false;
+                route(entry.getKey(), entry.getValue());
             } else {
-                com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data, true);
-                if (compRes.ok()) {
-                    String check = verifyComputeResult(expr, data, compRes.value());
-                    return new AskResult(
-                            compRes.value(),
-                            "compute",
-                            expr,
-                            tokens1,
-                            false,
-                            null,
-                            reply1,
-                            compRes.rowRefs(),
-                            check,
-                            compRes.matchedRows()
-                    );
-                }
-                fallbackReason = "execution_error";
+                // step 2: the model read the rows
+                result = new AskResult(entry.getKey(), "rows", expr, mergeTokens(tokens1, entry.getValue()), true,
+                        fallbackReason, entry.getKey(), Collections.emptyList(), null, 0);
             }
-        } else {
-            fallbackReason = "unparseable";
+            return this;
         }
 
-        if (!fallbackEnabled) {
-            return new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1, Collections.emptyList(), null, 0);
+        private void route(String reply1, Map<String, Integer> tokens) {
+            tokens1 = tokens;
+            if (isNeedRows(reply1)) {
+                fallbackReason = "need_rows";
+                if (!options.fallbackEnabled()) {
+                    result = new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1, Collections.emptyList(), null, 0);
+                    return;
+                }
+                prompt = formatQueryPrompt(question, data);
+                return;
+            }
+            expr = parseComputeAnswer(reply1);
+            if (expr != null) {
+                if (!options.allowGroupBy() && isGroupByQuery(expr)) {
+                    fallbackReason = "group_by_disabled";
+                } else {
+                    com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data, true);
+                    if (compRes.ok()) {
+                        String check = verifyComputeResult(expr, data, compRes.value());
+                        result = new AskResult(compRes.value(), "compute", expr, tokens1, false, null, reply1,
+                                compRes.rowRefs(), check, compRes.matchedRows());
+                        return;
+                    }
+                    fallbackReason = "execution_error";
+                }
+            } else {
+                fallbackReason = "unparseable";
+            }
+            if (!options.fallbackEnabled()) {
+                result = new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1, Collections.emptyList(), null, 0);
+                return;
+            }
+            prompt = formatQueryPrompt(question, data); // step 2: send the rows
         }
-
-        // Fallback to plain JDogo rows
-        String fallbackPrompt = formatQueryPrompt(qClean, data);
-        Object resp2 = llm.call(fallbackPrompt);
-        var entry2 = unpackLlmResponse(resp2);
-        return new AskResult(
-                entry2.getKey(),
-                "rows",
-                expr,
-                mergeTokens(tokens1, entry2.getValue()),
-                true,
-                fallbackReason,
-                entry2.getKey(),
-                Collections.emptyList(),
-                null,
-                0
-        );
     }
 }
