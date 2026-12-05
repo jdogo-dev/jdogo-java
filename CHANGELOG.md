@@ -4,7 +4,7 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
-## [3.0.0] - Unreleased
+## [3.0.0] - 2026-12-05
 
 The stable API: the same five calls as every JDogo SDK, and a stability mark on everything else. The format does not change: spec 2.3.1, the same bytes as 2.4.
 
