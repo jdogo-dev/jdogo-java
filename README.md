@@ -122,6 +122,31 @@ java -jar jdogo-cli-2.4.1.jar mcp proxy -- <any MCP server command>   # shrink a
 
 `mcp proxy` sits in front of any stdio MCP server and rewrites only the model-facing text of large JSON results into JDogo, when that is cheaper with the instruction included. Everything else passes through byte for byte.
 
+### Kotlin
+
+Add `jdogo-kotlin` next to `jdogo-core` (Kotlin 2.0 and newer). Its reified extensions let the mapper infer the target type, and data classes marked `@JvmRecord` bind field by field:
+
+```kotlin
+package com.example
+
+import com.jdogo.api.JDogoConfig
+import com.jdogo.core.mapper.JDogoCoreMapper
+import com.jdogo.kotlin.decode
+import com.jdogo.kotlin.decodeList
+
+@JvmRecord
+data class User(val id: Long, val username: String, val active: Boolean)
+
+// The mapper only creates classes from allowed packages; allow yours once.
+val mapper = JDogoCoreMapper.create(JDogoConfig.builder().allowPolymorphicPrefix("com.example.").build())
+
+val text = mapper.encode(User(100, "kotlin_dev", true))   // {id:100,username:kotlin_dev,active:true}
+val user: User = mapper.decode(text)
+val users: List<User> = mapper.decodeList("@id,username,active\n1,alice,true\n2,bob,false")
+```
+
+`mapper.read<T>(reader)` and `mapper.read<T>(inputStream)` read from a stream. On Android, the same modules work from Kotlin or Java.
+
 ## Modules
 
 | Artifact | What |
@@ -136,15 +161,20 @@ java -jar jdogo-cli-2.4.1.jar mcp proxy -- <any MCP server command>   # shrink a
 | `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `schema`, `validate`, `benchmark`, `mcp` |
 | `jdogo-bom` | Keeps every JDogo module on the same version |
 
-## One format, three languages
+## One format, six languages
 
-This library implements **JDogo spec 2.2** and is the reference the shared fixtures are generated from. It writes the same bytes as the Python and TypeScript implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
+This library implements **JDogo spec 2.3** and is the reference the shared fixtures are generated from. It writes the same bytes as the other implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
 
 | Language | Package |
 |---|---|
-| Java 17+ | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
+| Java 17+ and Kotlin | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
 | Python | `pip install jdogo` |
 | TypeScript / JavaScript | `npm install jdogo` |
+| Go | `go get github.com/jdogo-dev/jdogo-go/v2` ([jdogo-go](https://github.com/jdogo-dev/jdogo-go)) |
+| Dart and Flutter | `dart pub add jdogo` ([jdogo-dart](https://github.com/jdogo-dev/jdogo-dart)) |
+| Swift | Swift Package Manager ([jdogo-swift](https://github.com/jdogo-dev/jdogo-swift)) |
+
+The Go, Dart and Swift SDKs are the codec; the AI features (`ask()`, the prompt builder, the optimizer, MCP) are in Java, Python and TypeScript.
 
 ## Learn more
 
