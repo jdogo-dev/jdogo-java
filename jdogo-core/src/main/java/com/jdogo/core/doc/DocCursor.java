@@ -7,16 +7,37 @@ public class DocCursor {
     public final String s;
     public final int maxDepth;
     public final int maxCollection;
+    /** Characters the document may copy through constants, dictionaries, prefixes, suffixes and '^' (spec 2.3.2). */
+    public final long maxExpansion;
+    /** Characters copied so far (spec 2.3.2 rule 8.1); a streaming reader sets it back to 0 for each row. */
+    public long expansion;
     public int p;
     public int depth;
     public boolean started;
 
     private static final ThreadLocal<String[]> STRING_CACHE = ThreadLocal.withInitial(() -> new String[512]);
 
+    /** Spec 2.3.2 rule 8.2: the default expansion limit. */
+    public static final long DEFAULT_MAX_EXPANSION = 50_000_000L;
+
     public DocCursor(String s, int maxDepth, int maxCollection) {
+        this(s, maxDepth, maxCollection, DEFAULT_MAX_EXPANSION);
+    }
+
+    public DocCursor(String s, int maxDepth, int maxCollection, long maxExpansion) {
         this.s = s;
         this.maxDepth = maxDepth;
         this.maxCollection = maxCollection;
+        this.maxExpansion = maxExpansion;
+    }
+
+    /** Counts a copied value (spec 2.3.2 rule 8.1) and fails past the expansion limit (rule 8.2). */
+    public void copy(int size) {
+        expansion += size;
+        if (expansion > maxExpansion) {
+            throw new DocLimitException("Maximum expansion exceeded: more than " + maxExpansion
+                    + " characters copied by constants, dictionaries, prefixes, suffixes and '^' cells");
+        }
     }
 
     public boolean eof() {
@@ -36,7 +57,7 @@ public class DocCursor {
 
     public void enter() {
         if (++depth > maxDepth) {
-            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + maxDepth);
+            throw new DocLimitException("Maximum deserialization depth exceeded: " + depth + " > " + maxDepth);
         }
     }
 

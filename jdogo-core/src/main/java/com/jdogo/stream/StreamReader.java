@@ -23,17 +23,21 @@ import java.util.stream.Stream;
  */
 public final class StreamReader implements Iterator<Map<String, Object>>, Iterable<Map<String, Object>>, AutoCloseable {
 
-    /** Default limit on the number of rows. */
+    /**
+     * The limit on items in any one list or object of a row. Since 3.0.1 the constructors without limits read any
+     * number of rows (before, they also stopped at this many rows); pass it to {@link #StreamReader(Reader, int, int)}
+     * to bound the rows too.
+     */
     public static final int DEFAULT_MAX_ROWS = 100_000;
 
     private final JDogoStreamReader in;
 
-    /** Reads characters from {@code reader}. */
+    /** Reads characters from {@code reader}, any number of rows. */
     public StreamReader(Reader reader) {
-        this(reader, JDogo.MAX_DEPTH, DEFAULT_MAX_ROWS);
+        this.in = new JDogoStreamReader(reader);
     }
 
-    /** Reads UTF-8 bytes from {@code in}; a byte-order mark is skipped. */
+    /** Reads UTF-8 bytes from {@code in}, any number of rows; a byte-order mark is skipped. */
     public StreamReader(InputStream in) {
         this.in = new JDogoStreamReader(in);
     }
@@ -41,6 +45,14 @@ public final class StreamReader implements Iterator<Map<String, Object>>, Iterab
     /** Reads with your own limits on nesting depth and on rows (and on items in any one list or object). */
     public StreamReader(Reader reader, int maxDepth, int maxRows) {
         this.in = new JDogoStreamReader(reader, maxDepth, maxRows);
+    }
+
+    /**
+     * As above, with the characters one row may copy from column constants, dictionaries, prefixes, suffixes and
+     * {@code ^} cells (spec 2.3.2 section 8; default 50,000,000).
+     */
+    public StreamReader(Reader reader, int maxDepth, int maxRows, long maxExpansion) {
+        this.in = new JDogoStreamReader(reader, maxDepth, maxRows, maxExpansion);
     }
 
     @Override
