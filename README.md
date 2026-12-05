@@ -146,15 +146,20 @@ Add `jdogo-kotlin` next to `jdogo-core` (Kotlin 2.0 and newer):
 ```kotlin
 import com.jdogo.kotlin.*
 
-val text = rows.toJDogo()                       // or toJDogo(mode = JDogo.Mode.READABLE)
-val back = text.decodeJDogo()
+data class User(val id: Long, val name: String, val active: Boolean = true)
+
+val text = users.toJDogo()                      // or toJDogo(mode = JDogo.Mode.READABLE)
+val back = text.decodeJDogo<List<User>>()       // plain data classes; missing keys take their defaults
+val tree = text.decodeJDogo<Any?>()             // maps, lists and scalars
 
 // with jdogo-ai on the classpath
 val (prompt, receipt) = optimize(rows, tokenBudget = 4_000)
-val res = ask("How many orders are pending?", orders) { p -> callModel(p) }
+val res = ask("How many orders are pending?", orders) { p -> client.complete(p) }   // suspend; askBlocking for plain code
 ```
 
-Its reified extensions let the mapper infer the target type, and data classes marked `@JvmRecord` bind field by field:
+`ask` is a `suspend` function, so the lambda can call an async client; it needs no coroutines library. `askBlocking` takes a plain function.
+
+For configurable limits and streams, the mapper has reified extensions too:
 
 ```kotlin
 package com.example

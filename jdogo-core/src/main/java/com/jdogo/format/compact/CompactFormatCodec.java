@@ -294,8 +294,10 @@ public class CompactFormatCodec implements FormatCodec {
         if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1); // byte-order mark
 
         if (isGenericTarget(type, genericType)) {
-            if (text.startsWith("@empty[]") && !Map.class.isAssignableFrom(type)) {
-                return (T) new ArrayList<>(); // the 1.x empty list, read as a list as Python and TypeScript do
+            if ((text.startsWith("@empty[]") || text.strip().equals("@")) && !Map.class.isAssignableFrom(type)) {
+                // the 1.x empty list ('@empty[]', or a bare '@' header: spec 2.1 rule 10.3), read as a list as
+                // Python and TypeScript do (fixtures/api_vectors.json#bare_header_v1)
+                return (T) new ArrayList<>();
             }
             try {
                 return (T) DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());

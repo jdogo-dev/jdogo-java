@@ -84,7 +84,7 @@ public final class JDogo {
                 case READABLE -> DocCodec.encodeLegibleKeys(DocBinder.toTree(value, MAX_DEPTH));
                 case COMPACT -> o.timeDeltas()
                         ? DocCodec.encode(DocBinder.toTree(value, MAX_DEPTH), new DocCodec.EncodeOptions(true))
-                        : COMPACT.encode(value);
+                        : value == null ? DocCodec.encode(null) : COMPACT.encode(value); // null is '~', as in every SDK
             };
         } catch (JDogoException e) {
             throw e;
@@ -103,7 +103,14 @@ public final class JDogo {
         try {
             if (isTyped(text)) return TYPED.decode(text, Object.class);
             return COMPACT.decode(text, Object.class);
+        } catch (SecurityLimitExceededException e) {
+            throw e;
         } catch (JDogoException e) {
+            // The mapper wraps a depth or size limit in its generic error; report it as the limit it is.
+            for (Throwable t = e.getCause(); t != null; t = t.getCause()) {
+                String m = String.valueOf(t.getMessage());
+                if (m.startsWith("Maximum") || m.contains("exceeds")) throw new SecurityLimitExceededException(m, e);
+            }
             throw e;
         } catch (RuntimeException e) {
             throw translate(e, true);
