@@ -22,13 +22,27 @@ public fun optimize(
 
 /**
  * Answers [question] over [rows]: the model writes an expression, JDogo computes the answer over every row and
- * checks it ([JDogoAI.ask]). [llm] takes a prompt and returns the model's reply:
+ * checks it ([JDogoAI.ask]). [llm] takes a prompt and returns the model's reply; it can suspend, so it can call
+ * an async client directly. No coroutines library is needed: the steps run through [JDogoAI.AskFlow].
  *
  * ```
  * val res = ask("How many orders are pending?", orders) { prompt -> client.complete(prompt) }
  * ```
  */
-public fun ask(
+public suspend fun ask(
+    question: String,
+    rows: Any?,
+    fallback: Boolean = true,
+    groupBy: Boolean = false,
+    llm: suspend (String) -> Any?,
+): JDogoAI.AskResult {
+    val flow = JDogoAI.AskFlow.start(question, rows, JDogoAI.AskOptions(fallback, groupBy))
+    while (!flow.done()) flow.reply(llm(flow.prompt()!!))
+    return flow.result()
+}
+
+/** [ask] for code that is not in a coroutine: [llm] is a plain blocking function. */
+public fun askBlocking(
     question: String,
     rows: Any?,
     fallback: Boolean = true,
