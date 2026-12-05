@@ -61,12 +61,12 @@ class OptimizerReceiptTest {
     }
 
     @Test
-    void aFormatThatThrowsIsListedWithTheError() {
+    void aFormatThatThrowsIsListedAsAnEncodeError() {
         Map<String, Object> r = JDogoOptimizer.builder().formats(FormatMode.COMPACT, FormatMode.JSON).build()
                 .optimize(List.of(new byte[]{1, 2})).receipt();
         assertThat(rejected(r)).singleElement().satisfies(m -> {
             assertThat(m.get("format")).isEqualTo("jdogo");
-            assertThat((String) m.get("reason")).startsWith(JDogoOptimizer.REJECT_ENCODE_ERROR + ": ");
+            assertThat(m.get("reason")).isEqualTo(JDogoOptimizer.REJECT_ENCODE_ERROR); // "encode error", as in Python and TypeScript
         });
     }
 
