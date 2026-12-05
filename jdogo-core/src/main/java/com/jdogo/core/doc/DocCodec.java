@@ -555,7 +555,15 @@ public final class DocCodec {
     private static void writeHybridScalar(StringBuilder sb, Object v) {
         if (v == null) { sb.append('~'); return; }
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
-        if (v instanceof Number n) { DocEscaper.appendNumToken(sb, n); return; }
+        if (v instanceof Number n) {
+            // Record lines are readable text: a fraction keeps its leading zero (0.5, -0.25; spec 2.1 rule 5.6),
+            // which every record-line reader takes as a number.
+            int mark = sb.length();
+            DocEscaper.appendNumToken(sb, n);
+            if (sb.length() > mark && sb.charAt(mark) == '.') sb.insert(mark, '0');
+            else if (sb.length() > mark + 1 && sb.charAt(mark) == '-' && sb.charAt(mark + 1) == '.') sb.insert(mark + 1, '0');
+            return;
+        }
         String s = (String) v;
         boolean bare = !s.isEmpty() && !s.equals("~") && !s.equals("true") && !s.equals("false")
                 && !NUMBER_TOKEN.matcher(s).matches() && s.charAt(0) != '{' && s.charAt(0) != '[';
@@ -571,7 +579,8 @@ public final class DocCodec {
         if (c.eof()) throw c.err("missing value");
         char ch = c.peek();
         if (ch == '"') return readQuoted(c);
-        if (!denseCell && (ch == '{' || ch == '[')) return parseValue(c, false);
+        // A list or object ends at its bracket: the space after it separates the next field, so it is not skipped.
+        if (!denseCell && (ch == '{' || ch == '[')) return parseValueRaw(c, false);
         int start = c.p;
         while (!c.eof()) {
             char x = c.peek();
