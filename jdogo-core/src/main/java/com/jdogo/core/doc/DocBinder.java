@@ -59,7 +59,7 @@ public final class DocBinder {
 
     private static Object toTree(Object v, int depth, int maxDepth) {
         if (depth > maxDepth && v != null && !isLeaf(v)) {
-            throw new IllegalArgumentException("Maximum depth exceeded: " + depth + " > " + maxDepth
+            throw new DocLimitException("Maximum depth exceeded: " + depth + " > " + maxDepth
                     + " (a cycle?); JDogo documents hold trees");
         }
         if (v == null || v instanceof String || v instanceof Boolean) return v;

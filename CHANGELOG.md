@@ -4,6 +4,13 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.0.
+
+- **Security: expansion limit (spec 2.3.2 section 8).** Column constants, dictionary entries, prefixes, suffixes and `^` cells let a short document stand for far more data: 0.3 MB could read as 10 GB once written out. `DocCodec` now counts what these copy and throws past 50,000,000 characters; `JDogo.decode` reports it as `SecurityLimitExceededException`. `JDogoConfig.builder().maxExpansion(n)`, `DocCodec.decode(text, depth, collection, expansion)`. Stream readers count per row.
+- **`JDogo.decode(text, DecodeOptions)`**: depth, collection and expansion limits on the stable call (`DecodeOptions.DEFAULT.withMaxCollection(1_000_000)`), so tables of more than 100,000 rows can be read without building a mapper.
+- **Typed limit errors:** the reader's limits throw the new `DocLimitException` (an `IllegalArgumentException`, as before). `JDogo.decode`, the mappers and `com.jdogo.stream` recognise limits by that type instead of matching the message text ("Maximum", "exceeds"); the payload limit keeps its `JDogoDeserializationException` with a `DocLimitException` cause.
+- **Stream readers read any number of rows by default** (`new StreamReader(reader)`, `new JDogoStreamReader(reader)`); before, they stopped at 100,000. Lists inside a row are still held to 100,000 items, and the constructors that take limits still bound the rows as before. New constructors take the per-row expansion limit.
+
 ## [3.0.0] - 2026-12-05
 
 The stable API: the same five calls as every JDogo SDK, and a stability mark on everything else. The format does not change: spec 2.3.1, the same bytes as 2.4.

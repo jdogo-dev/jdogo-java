@@ -9,12 +9,15 @@ public final class JDogoConfig {
     public static final int DEFAULT_MAX_DEPTH = 64;
     public static final int DEFAULT_MAX_COLLECTION_SIZE = 100_000;
     public static final long DEFAULT_MAX_PAYLOAD_BYTES = 50L * 1024 * 1024; // 50MB
+    /** Characters a document may copy through constants, dictionaries, prefixes, suffixes and '^' (spec 2.3.2). */
+    public static final long DEFAULT_MAX_EXPANSION = 50_000_000L;
 
     private final FormatMode formatMode;
     private final boolean prettyPrint;
     private final int maxDepth;
     private final int maxCollectionSize;
     private final long maxPayloadBytes;
+    private final long maxExpansion;
     private final boolean referenceTracking;
     private final boolean strictTypeValidation;
     private final boolean preserveNullFields;
@@ -26,6 +29,7 @@ public final class JDogoConfig {
         this.maxDepth = builder.maxDepth;
         this.maxCollectionSize = builder.maxCollectionSize;
         this.maxPayloadBytes = builder.maxPayloadBytes;
+        this.maxExpansion = builder.maxExpansion;
         this.referenceTracking = builder.referenceTracking;
         this.strictTypeValidation = builder.strictTypeValidation;
         this.preserveNullFields = builder.preserveNullFields;
@@ -56,6 +60,11 @@ public final class JDogoConfig {
         return maxCollectionSize;
     }
 
+    /** Characters a document may copy through constants, dictionaries, prefixes, suffixes and '^' (spec 2.3.2 section 8). */
+    public long getMaxExpansion() {
+        return maxExpansion;
+    }
+
     public long getMaxPayloadBytes() {
         return maxPayloadBytes;
     }
@@ -82,6 +91,7 @@ public final class JDogoConfig {
         private int maxDepth = DEFAULT_MAX_DEPTH;
         private int maxCollectionSize = DEFAULT_MAX_COLLECTION_SIZE;
         private long maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES;
+        private long maxExpansion = DEFAULT_MAX_EXPANSION;
         private boolean referenceTracking = false;
         private boolean strictTypeValidation = true;
         private boolean preserveNullFields = false;
@@ -109,6 +119,11 @@ public final class JDogoConfig {
 
         public Builder maxCollectionSize(int maxCollectionSize) {
             this.maxCollectionSize = maxCollectionSize;
+            return this;
+        }
+
+        public Builder maxExpansion(long maxExpansion) {
+            this.maxExpansion = maxExpansion;
             return this;
         }
 

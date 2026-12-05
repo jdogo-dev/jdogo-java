@@ -18,6 +18,8 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
     private final BufferedReader reader;
     private final int maxDepth;
     private final int maxCollection;
+    private final long maxRows;
+    private final long maxExpansion;
     private String headerLine;
     private List<DocCodec.Field> fields;
     private SchemaRowMap.RowSchema schema;
@@ -26,18 +28,35 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
     private boolean closed = false;
     private long rowCount = 0;
 
+    /** A reader with no bound on the number of rows: memory stays flat however long the stream is. */
     public JDogoStreamReader(Reader reader) {
-        this(reader, 64, 100_000);
+        this(reader, 64, 100_000, Long.MAX_VALUE, DocCursor.DEFAULT_MAX_EXPANSION);
     }
 
+    /** A reader with no bound on the number of rows: memory stays flat however long the stream is. */
     public JDogoStreamReader(InputStream in) {
-        this(Utf8.reader(in), 64, 100_000);
+        this(Utf8.reader(in), 64, 100_000, Long.MAX_VALUE, DocCursor.DEFAULT_MAX_EXPANSION);
     }
 
+    /**
+     * A reader with limits: {@code maxDepth} nesting, and {@code maxCollection} rows in the stream and items in one
+     * list. Each row may copy up to 50,000,000 characters from constants, dictionaries, prefixes, suffixes and '^'.
+     */
     public JDogoStreamReader(Reader reader, int maxDepth, int maxCollection) {
+        this(reader, maxDepth, maxCollection, DocCursor.DEFAULT_MAX_EXPANSION);
+    }
+
+    /** As above, with the characters one row may copy (spec 2.3.2 rule 8.2: a streaming reader counts per row). */
+    public JDogoStreamReader(Reader reader, int maxDepth, int maxCollection, long maxExpansion) {
+        this(reader, maxDepth, maxCollection, maxCollection, maxExpansion);
+    }
+
+    private JDogoStreamReader(Reader reader, int maxDepth, int maxCollection, long maxRows, long maxExpansion) {
         this.reader = (reader instanceof BufferedReader br) ? br : new BufferedReader(reader);
         this.maxDepth = maxDepth;
         this.maxCollection = maxCollection;
+        this.maxRows = maxRows;
+        this.maxExpansion = maxExpansion;
     }
 
     private void ensureHeader() {
@@ -87,10 +106,10 @@ public final class JDogoStreamReader implements Iterator<Map<String, Object>>, I
                 closed = true;
                 return false;
             }
-            if (rowCount++ >= maxCollection) {
-                throw new IllegalArgumentException("Maximum collection size exceeded in stream: " + maxCollection);
+            if (rowCount++ >= maxRows) {
+                throw new DocLimitException("Maximum collection size exceeded in stream: " + maxRows);
             }
-            this.nextRow = DocCodec.parseSingleRow(line, fields, schema, maxDepth, maxCollection);
+            this.nextRow = DocCodec.parseSingleRow(line, fields, schema, maxDepth, maxCollection, maxExpansion);
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read next row from JDogo stream", e);
