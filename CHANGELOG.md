@@ -4,6 +4,7 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **Receipt reason for a format that throws is `encode error`**, without the exception's class name, so the text is the same in every SDK (Python and TypeScript now have `rejected` and the token budget too).
 - **`JDogo` matches the other SDKs on the shared API vectors** (spec `fixtures/api_vectors.json`, 56 cases): `encode(null)` writes `~` (was `null`), a bare `@` decodes to an empty list (the 1.x empty list, spec 2.1 rule 10.3; was null), and text nested too deep throws `SecurityLimitExceededException` (the mapper wrapped it in `JDogoDeserializationException`).
 - **`JDogoAI` stable set pinned:** only `optimize`, `onReceipt` and `ask` (with `AskResult`, `AskOptions`, `LLMCaller`) are stable; the prompt helpers, instructions, grounding and compute delegates are now marked `@Beta`. `JDogoAIStableSurfaceTest` fails if anything else becomes stable by accident.
 - **`com.jdogo.stream` (stable):** `StreamReader`, `StreamWriter`, `ColumnarBatch` and a visitor through `Streams`, the same module the other SDKs have. They wrap the readers and writers in `core.doc`, which is now internal as a whole. Errors are `JDogoException`s, as in `JDogo.decode`.
