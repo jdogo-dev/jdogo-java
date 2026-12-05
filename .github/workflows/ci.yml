@@ -37,4 +37,4 @@ jobs:
       - name: Build and test
         run: mvn -B verify
       - name: CLI
-        run: java -jar jdogo-cli/target/jdogo-cli-*[0-9].jar --help
+        run: java -jar jdogo-cli/target/jdogo-cli-*[0-9T].jar --help
