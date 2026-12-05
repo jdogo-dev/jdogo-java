@@ -22,6 +22,10 @@ jobs:
   publish:
     name: Test, sign and publish to Maven Central
     runs-on: ubuntu-latest
+    # Publishing runs in the "release" environment: add required reviewers there to make every release wait
+    # for an approval, and keep the publishing secrets as environment secrets (GitHub needs the repository
+    # public, or a paid plan, for reviewers on private repos).
+    environment: release
     # waitUntil=published: the job ends when Central reports the release published
     timeout-minutes: 60
     steps:
