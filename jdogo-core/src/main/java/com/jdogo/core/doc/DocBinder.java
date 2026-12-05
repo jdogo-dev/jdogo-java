@@ -183,6 +183,13 @@ public final class DocBinder {
             }
             return d.newInstance(args);
         }
+        CreatorBinding.Creator creator = CreatorBinding.find(raw);
+        if (creator != null) return bindCreator(in, raw, creator, path);
+        if (!CreatorBinding.hasNoArgConstructor(raw)) {
+            throw new IllegalArgumentException("Cannot bind " + path + " to " + raw.getSimpleName()
+                    + ": it has no no-argument constructor, and its constructor's parameter names are not in the class "
+                    + "file. Compile with -parameters, make it a record, or (Kotlin) a data class");
+        }
         Object target = d.newInstance();
         for (PropertyDescriptor p : d.getProperties()) {
             if (p.setter() != null && in.containsKey(p.name())) {
@@ -190,6 +197,39 @@ public final class DocBinder {
             }
         }
         return target;
+    }
+
+    /** Kotlin data classes and immutable classes: arguments by parameter name; missing keys take the Kotlin default. */
+    private static Object bindCreator(Map<?, ?> in, Class<?> raw, CreatorBinding.Creator c, String path) throws Exception {
+        int n = c.names().length;
+        Object[] args = new Object[n];
+        int[] masks = new int[(n + 31) / 32];
+        boolean missing = false;
+        Class<?>[] rawTypes = c.ctor().getParameterTypes();
+        for (int i = 0; i < n; i++) {
+            String name = c.names()[i];
+            if (in.containsKey(name)) {
+                args[i] = bind(in.get(name), c.types()[i], path + "." + name);
+            } else {
+                args[i] = CreatorBinding.zero(rawTypes[i]);
+                masks[i / 32] |= 1 << (i % 32);
+                missing = true;
+            }
+        }
+        try {
+            if (missing && c.defaults() != null) {
+                Object[] all = new Object[n + masks.length + 1];
+                System.arraycopy(args, 0, all, 0, n);
+                for (int m = 0; m < masks.length; m++) all[n + m] = masks[m];
+                return c.defaults().newInstance(all);
+            }
+            return c.ctor().newInstance(args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable t = e.getCause();
+            // Kotlin checks non-null parameters: a missing or null value for one is reported by name
+            throw new IllegalArgumentException("Cannot bind " + path + " to " + raw.getSimpleName() + ": "
+                    + (t != null ? t.getMessage() : e.getMessage()), t != null ? t : e);
+        }
     }
 
     private static Object bindNumberOrBoolean(Object tree, Class<?> raw, String path) {

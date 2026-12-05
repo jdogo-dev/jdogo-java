@@ -151,7 +151,7 @@ public class JDogoOptimizer {
                         payload.getBytes(StandardCharsets.UTF_8).length, latencyNs));
             } catch (Exception e) {
                 dropped = true;
-                rejected.add(rejection(mode, REJECT_ENCODE_ERROR + ": " + e.getClass().getSimpleName()));
+                rejected.add(rejection(mode, REJECT_ENCODE_ERROR)); // the same text in every SDK; no exception class
             }
         }
         if (candidates.isEmpty()) {

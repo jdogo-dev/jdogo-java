@@ -80,6 +80,15 @@ class JDogoTest {
     }
 
     @Test
+    void sameAsEverySdk() {
+        // fixtures/api_vectors.json (spec): null is '~'; a bare '@' is the 1.x empty list; too deep is a limit
+        assertThat(JDogo.encode(null)).isEqualTo("~");
+        assertThat(JDogo.decode("@")).isEqualTo(List.of());
+        String deep = "[".repeat(65) + "1" + "]".repeat(65);
+        assertThatThrownBy(() -> JDogo.decode(deep)).isInstanceOf(SecurityLimitExceededException.class);
+    }
+
+    @Test
     void readsOneDotXText() {
         // Spec 2.1 rule 10.3: text written by 1.x still reads.
         assertThat(JDogo.decode("@id,name\n1|Ana\n2|Bo")).isEqualTo(List.of(Map.of("id", 1, "name", "Ana"), Map.of("id", 2, "name", "Bo")));

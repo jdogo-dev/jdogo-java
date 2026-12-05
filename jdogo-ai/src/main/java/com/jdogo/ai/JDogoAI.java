@@ -14,23 +14,41 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Unified public entry point for adaptive AI serialization and token minimization.
+ * Sending data to a model and asking questions over it.
+ *
+ * <p>The stable calls are the same in every JDogo SDK:
+ * <ul>
+ *   <li>{@link #optimize(Object)} and {@link #optimize(Object, OptimizeOptions)}: the cheaper of JDogo and
+ *       compact JSON, as an {@link OptimizeResult} with a {@link Receipt};</li>
+ *   <li>{@link #onReceipt(java.util.function.Consumer)}: a listener for every receipt;</li>
+ *   <li>{@link #ask(String, Object, LLMCaller)} and {@link #ask(String, Object, LLMCaller, AskOptions)}, with
+ *       {@link AskResult}, {@link AskOptions} and {@link LLMCaller}.</li>
+ * </ul>
+ *
+ * <p>Everything else here is {@link com.jdogo.api.Beta}: the 2.x comparison ({@link #analyze(Object)}), the
+ * prompt helpers (instructions, {@code formatQueryPrompt}, count grounding) and the delegates to
+ * {@link com.jdogo.ai.compute.JDogoCompute}. Beta names may change in a minor release. Encode and decode with
+ * {@link com.jdogo.JDogo}.
  */
 public final class JDogoAI {
 
     /** Concise, token-efficient instruction template for standard JDogo tables (~14 tokens). */
+    @com.jdogo.api.Beta
     public static final String JDOGO_INSTRUCTION_CONCISE =
             "JDogo: '@' header (^P prefix, $S suffix), rows newline-separated, '~' null.";
 
     /** Concise instruction template for JDogo tables with dictionary encoding (~20 tokens). */
+    @com.jdogo.api.Beta
     public static final String JDOGO_INSTRUCTION_DICT =
             "JDogo: '@' header (dictionary '@v1;v2' indexed 0,1..), rows newline-separated, '~' null.";
 
     /** Legacy descriptive instruction for backward compatibility. */
+    @com.jdogo.api.Beta
     public static final String JDOGO_INSTRUCTION =
             "The following data is formatted in JDogo (compact tabular format): '@' specifies column headers, " +
             "rows are newline-separated, and '~' represents null.";
 
+    @com.jdogo.api.Beta
     public record GroundedAnswer(Integer count, List<String> ids, boolean consistent) {}
 
     private static final Pattern COUNT_Q = Pattern.compile("\\bhow\\s+many\\b|^\\s*count\\b|\\b(?:total\\s+)?number\\s+of\\s+\\w+s\\b", Pattern.CASE_INSENSITIVE);
@@ -39,11 +57,13 @@ public final class JDogoAI {
     private static final Pattern ALREADY_LISTS = Pattern.compile("\\b(?:list|enumerate|which|ids?)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern TRAILING = Pattern.compile("\\s*(?:respond|reply|answer)\\s+with\\s+only\\b[^.?!]*[.?!]?\\s*$", Pattern.CASE_INSENSITIVE);
 
+    @com.jdogo.api.Beta
     public static boolean isCountQuestion(String q) {
         if (q == null) return false;
         return COUNT_Q.matcher(q).find() && !NOT_COUNT.matcher(q).find() && !ALREADY_LISTS.matcher(q).find();
     }
 
+    @com.jdogo.api.Beta
     public static String ground(String q, String idCol) {
         if (q == null) return "";
         String qClean = TRAILING.matcher(q).replaceAll("").stripTrailing();
@@ -53,6 +73,7 @@ public final class JDogoAI {
         return qClean + " First list the " + idCol + " of every matching row, separated by commas. Then write a final line exactly: Count: <number>";
     }
 
+    @com.jdogo.api.Beta
     public static GroundedAnswer parseGroundedAnswer(String text) {
         if (text == null) {
             return new GroundedAnswer(null, List.of(), false);
@@ -80,6 +101,7 @@ public final class JDogoAI {
         return new GroundedAnswer(count, Collections.unmodifiableList(ids), consistent);
     }
 
+    @com.jdogo.api.Beta
     public static String findIdColumn(Object data, String idColumn) {
         if (!(data instanceof List<?> list) || list.isEmpty() || !(list.get(0) instanceof Map<?, ?> firstRow)) {
             if (idColumn != null) {
@@ -127,10 +149,12 @@ public final class JDogoAI {
         return null;
     }
 
+    @com.jdogo.api.Beta
     public static String formatQueryPrompt(String question, Object data) {
         return formatQueryPrompt(question, data, null);
     }
 
+    @com.jdogo.api.Beta
     public static String formatQueryPrompt(String question, Object data, OptimizationOptions options) {
         OptimizationOptions opts = options != null ? options : OptimizationOptions.builder().build();
         String body = DocCodec.encodeLegibleKeys(data, question);
@@ -164,6 +188,7 @@ public final class JDogoAI {
      * 22-token line (prefix, suffix and null markers whether present or not) was larger than the
      * payload's whole saving over TOON. Headers with other markers keep the full concise line.
      */
+    @com.jdogo.api.Beta
     public static String conciseInstructionFor(String payload) {
         if (payload == null || !payload.startsWith("@") || payload.startsWith("@:")) return JDOGO_INSTRUCTION_CONCISE;
         int nl = payload.indexOf('\n');
@@ -182,6 +207,7 @@ public final class JDogoAI {
                 + ", rows newline-separated" + (nulls ? ", '~' null." : ".");
     }
 
+    @com.jdogo.api.Beta
     public static String instructionFor(String payload) {
         if (payload == null || payload.isEmpty() || payload.charAt(0) != '@') return JDOGO_INSTRUCTION_CONCISE;
         if (payload.startsWith("@:")) {
@@ -380,6 +406,7 @@ public final class JDogoAI {
      * '@' is dropped: a header of plain names, and rows with exactly that many cells, none empty, null
      * ('~') or quoted. Such a table needs no format instruction.
      */
+    @com.jdogo.api.Beta
     public static boolean isPlainTable(String payload) {
         if (payload == null || payload.length() < 2 || payload.charAt(0) != '@') return false;
         int nl = payload.indexOf('\n');
@@ -414,6 +441,7 @@ public final class JDogoAI {
     }
 
     /** Decodes an AUTO payload: plain CSV (see {@link #isPlainTable}) or any JDogo text. */
+    @com.jdogo.api.Beta
     public static Object decodePayload(String rawPayload) {
         if (rawPayload != null && !rawPayload.isEmpty() && isPlainTable("@" + rawPayload)) {
             return DocCodec.decode("@" + rawPayload);
@@ -785,29 +813,37 @@ public final class JDogoAI {
         );
     }
 
+    @com.jdogo.api.Beta
     public static final String COMPUTE_INSTRUCTION = com.jdogo.ai.compute.JDogoCompute.COMPUTE_INSTRUCTION;
+    @com.jdogo.api.Beta
     public static final String COMPUTE_ROUTING_INSTRUCTION = com.jdogo.ai.compute.JDogoCompute.COMPUTE_ROUTING_INSTRUCTION;
 
+    @com.jdogo.api.Beta
     public static com.jdogo.ai.compute.JDogoCompute.ComputeResult runCompute(String expr, Object data) {
         return com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data);
     }
 
+    @com.jdogo.api.Beta
     public static String parseComputeAnswer(String text) {
         return com.jdogo.ai.compute.JDogoCompute.parseComputeAnswer(text);
     }
 
+    @com.jdogo.api.Beta
     public static boolean isNeedRows(String text) {
         return com.jdogo.ai.compute.JDogoCompute.isNeedRows(text);
     }
 
+    @com.jdogo.api.Beta
     public static String formatComputePrompt(String question, Object data, String view) {
         return com.jdogo.ai.compute.JDogoCompute.formatComputePrompt(question, data, view);
     }
 
+    @com.jdogo.api.Beta
     public static String formatRoutingPrompt(String question, Object data) {
         return com.jdogo.ai.compute.JDogoCompute.formatRoutingPrompt(question, data);
     }
 
+    @com.jdogo.api.Beta
     public static boolean isGroupByQuery(String expr) {
         return com.jdogo.ai.compute.JDogoCompute.isGroupByQuery(expr);
     }
@@ -938,85 +974,109 @@ public final class JDogoAI {
     }
 
     private static AskResult askImpl(String question, Object data, LLMCaller llm, boolean fallbackEnabled, boolean allowGroupBy) {
-        String qClean = question != null ? question.trim() : "";
+        AskFlow flow = AskFlow.start(question, data, new AskOptions(fallbackEnabled, allowGroupBy));
+        while (!flow.done()) flow.reply(llm.call(flow.prompt()));
+        return flow.result();
+    }
 
-        // Step 1: Routing prompt with schema card
-        String routingPrompt = formatRoutingPrompt(qClean, data);
-        Object resp1 = llm.call(routingPrompt);
-        var entry1 = unpackLlmResponse(resp1);
-        String reply1 = entry1.getKey();
-        Map<String, Integer> tokens1 = entry1.getValue();
+    /**
+     * {@link #ask} as steps, without calling the model itself: {@link #prompt()} is the next prompt to send,
+     * {@link #reply(Object)} takes the model's answer, and once {@link #done()}, {@link #result()} is the
+     * {@link AskResult}. There are one or two steps. For callers that reach the model asynchronously, such as
+     * Kotlin's suspend {@code ask}; {@code JDogoAI.ask} is a loop over these steps and gives the same results.
+     *
+     * <pre>{@code
+     * AskFlow flow = AskFlow.start(question, rows, AskOptions.DEFAULT);
+     * while (!flow.done()) flow.reply(model.complete(flow.prompt()));
+     * AskResult res = flow.result();
+     * }</pre>
+     */
+    @com.jdogo.api.Beta
+    public static final class AskFlow {
+        private final String question;
+        private final Object data;
+        private final AskOptions options;
+        private String prompt;
+        private boolean routing = true;
+        private Map<String, Integer> tokens1;
+        private String expr;
+        private String fallbackReason;
+        private AskResult result;
 
-        // Check for NEED_ROWS
-        if (isNeedRows(reply1)) {
-            if (!fallbackEnabled) {
-                return new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1, Collections.emptyList(), null, 0);
-            }
-            String fallbackPrompt = formatQueryPrompt(qClean, data);
-            Object resp2 = llm.call(fallbackPrompt);
-            var entry2 = unpackLlmResponse(resp2);
-            return new AskResult(
-                    entry2.getKey(),
-                    "rows",
-                    null,
-                    mergeTokens(tokens1, entry2.getValue()),
-                    true,
-                    "need_rows",
-                    entry2.getKey(),
-                    Collections.emptyList(),
-                    null,
-                    0
-            );
+        private AskFlow(String question, Object data, AskOptions options) {
+            this.question = question != null ? question.trim() : "";
+            this.data = data;
+            this.options = options == null ? AskOptions.DEFAULT : options;
+            this.prompt = formatRoutingPrompt(this.question, data); // step 1: the schema card and the question
         }
 
-        // Check for valid compute expression
-        String expr = parseComputeAnswer(reply1);
-        String fallbackReason = null;
-        if (expr != null) {
-            if (!allowGroupBy && isGroupByQuery(expr)) {
-                fallbackReason = "group_by_disabled";
+        public static AskFlow start(String question, Object data, AskOptions options) {
+            return new AskFlow(question, data, options);
+        }
+
+        /** The prompt to send next; null once {@link #done()}. */
+        public String prompt() {
+            return result == null ? prompt : null;
+        }
+
+        public boolean done() {
+            return result != null;
+        }
+
+        /** The answer; throws until {@link #done()}. */
+        public AskResult result() {
+            if (result == null) throw new IllegalStateException("ask is not done: send prompt() and pass the reply to reply()");
+            return result;
+        }
+
+        /** The model's reply to {@link #prompt()}: a String, or a map with the content and token counts. */
+        public AskFlow reply(Object response) {
+            if (result != null) throw new IllegalStateException("ask is already done");
+            var entry = unpackLlmResponse(response);
+            if (routing) {
+                routing = false;
+                route(entry.getKey(), entry.getValue());
             } else {
-                com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data, true);
-                if (compRes.ok()) {
-                    String check = verifyComputeResult(expr, data, compRes.value());
-                    return new AskResult(
-                            compRes.value(),
-                            "compute",
-                            expr,
-                            tokens1,
-                            false,
-                            null,
-                            reply1,
-                            compRes.rowRefs(),
-                            check,
-                            compRes.matchedRows()
-                    );
-                }
-                fallbackReason = "execution_error";
+                // step 2: the model read the rows
+                result = new AskResult(entry.getKey(), "rows", expr, mergeTokens(tokens1, entry.getValue()), true,
+                        fallbackReason, entry.getKey(), Collections.emptyList(), null, 0);
             }
-        } else {
-            fallbackReason = "unparseable";
+            return this;
         }
 
-        if (!fallbackEnabled) {
-            return new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1, Collections.emptyList(), null, 0);
+        private void route(String reply1, Map<String, Integer> tokens) {
+            tokens1 = tokens;
+            if (isNeedRows(reply1)) {
+                fallbackReason = "need_rows";
+                if (!options.fallbackEnabled()) {
+                    result = new AskResult(null, "rows", null, tokens1, false, "need_rows", reply1, Collections.emptyList(), null, 0);
+                    return;
+                }
+                prompt = formatQueryPrompt(question, data);
+                return;
+            }
+            expr = parseComputeAnswer(reply1);
+            if (expr != null) {
+                if (!options.allowGroupBy() && isGroupByQuery(expr)) {
+                    fallbackReason = "group_by_disabled";
+                } else {
+                    com.jdogo.ai.compute.JDogoCompute.ComputeResult compRes = com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data, true);
+                    if (compRes.ok()) {
+                        String check = verifyComputeResult(expr, data, compRes.value());
+                        result = new AskResult(compRes.value(), "compute", expr, tokens1, false, null, reply1,
+                                compRes.rowRefs(), check, compRes.matchedRows());
+                        return;
+                    }
+                    fallbackReason = "execution_error";
+                }
+            } else {
+                fallbackReason = "unparseable";
+            }
+            if (!options.fallbackEnabled()) {
+                result = new AskResult(null, "compute", expr, tokens1, false, fallbackReason, reply1, Collections.emptyList(), null, 0);
+                return;
+            }
+            prompt = formatQueryPrompt(question, data); // step 2: send the rows
         }
-
-        // Fallback to plain JDogo rows
-        String fallbackPrompt = formatQueryPrompt(qClean, data);
-        Object resp2 = llm.call(fallbackPrompt);
-        var entry2 = unpackLlmResponse(resp2);
-        return new AskResult(
-                entry2.getKey(),
-                "rows",
-                expr,
-                mergeTokens(tokens1, entry2.getValue()),
-                true,
-                fallbackReason,
-                entry2.getKey(),
-                Collections.emptyList(),
-                null,
-                0
-        );
     }
 }

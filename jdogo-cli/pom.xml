@@ -71,6 +71,7 @@
                     <archive>
                         <manifest>
                             <mainClass>com.jdogo.cli.JDogoCli</mainClass>
+                            <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
                         </manifest>
                         <manifestEntries>
                             <Automatic-Module-Name>dev.jdogo.cli</Automatic-Module-Name>
