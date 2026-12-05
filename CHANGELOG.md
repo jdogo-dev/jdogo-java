@@ -4,6 +4,10 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+## [3.0.0] - Unreleased
+
+The stable API: the same five calls as every JDogo SDK, and a stability mark on everything else. The format does not change: spec 2.3.1, the same bytes as 2.4.
+
 - **Receipt reason for a format that throws is `encode error`**, without the exception's class name, so the text is the same in every SDK (Python and TypeScript now have `rejected` and the token budget too).
 - **Data classes and immutable classes decode:** `JDogo.decode(text, Type.class)` (and the mapper) bind a class without a no-argument constructor through its constructor. Plain Kotlin data classes work without `@JvmRecord`, and missing keys take their Kotlin default values. Parameter names come from `-parameters` class files, or for Kotlin from the constructor-ordered backing fields, with no kotlin-reflect. Other classes give a clear error instead of "No accessible constructor".
 - **`JDogoAI.AskFlow` (`@Beta`):** `ask` as steps (`prompt()`, `reply(...)`, `result()`) for callers that reach the model asynchronously. `JDogoAI.ask` is a loop over it, with the same results.
@@ -14,18 +18,12 @@ All notable changes to the Java implementation. The format itself is versioned i
 - **`@Beta`, `@Experimental` and `@Internal` are kept at runtime** (`RetentionPolicy.RUNTIME`), so tests and tools can read them.
 - **The MCP server reports the build's version** (`serverInfo.version`), not a hard-coded `2.4.1`; the CLI jar's manifest carries `Implementation-Version`.
 - **Release hardening:** the publishing job runs in the `release` environment. Add required reviewers and move any publishing secrets there (see the hub's RELEASING.md), so a tag cannot publish without an approval.
-
 - **Round trips (spec 2.3.1, section 7):** four values that were written but did not read back now do. Record lines (`@:`) read a list or object followed by another field (`a=[1] b=2` failed with "expected ' '"), and write a fraction with its leading zero (`b=-0.25`; `-.25` read back as text). A top-level string that starts with U+FEFF or `!JDOGO/` is now quoted (the BOM was dropped; `"!JDOGO/2 @mode TYPED"` read back as null). `RoundTripVectorsTest` runs the spec's `round_trip_vectors.json`.
 - **Mapper:** reads text as the older typed format only when it starts with `!JDOGO/2 @mode TYPED`. It used to switch whenever `@mode TYPED` appeared in the first 256 characters, so a cell or a quoted string containing it broke the document.
 - **Windows line endings:** a document with `\r\n` between lines now reads as with `\n`, as spec 2.0 requires and the other SDKs do. Before, a row ending in `\r\n` was an error ("expected '\n'"), and with `\r\n` after the header the last column's name kept the `\r`.
 - **MCP proxy keeps every byte it does not rewrite.** A rewrite used to re-serialise the whole response, so other values changed spelling (`1e3` became `1E+3`, `1.50` became `1.5`, `-0` became `0`, `\/` became `/`). Now only the rewritten `text` values are replaced and `_meta.jdogo` is added; the rest of the response stays as the server sent it. Decisions and savings are unchanged (`measure_mcp_proxy.py`: the same report before and after).
 - **MCP proxy rewrites only values every reader holds exactly:** a decimal a double gives back exactly is used as that double (so `1e3` is written `1000`, as in the other SDKs, not `1E+3`); a decimal no double holds, or an object key JavaScript would reorder (`"1001"`), keeps its block untouched. `DocEscaper.jsNumber` is public.
 - **Shared proxy vectors:** `McpProxyVectorsTest` replays the 37 sessions of spec 2.4's `mcp_proxy_vectors.json` byte for byte, including payload text that tries to add instructions. The `spec/` pin moves to the spec 2.4 draft.
-
-## [3.0.0] - Unreleased
-
-The stable API: the same five calls as every JDogo SDK, and a stability mark on everything else. The format does not change: spec 2.3.1, the same bytes as 2.4.
-
 - **`com.jdogo.JDogo` (jdogo-core):** `encode(value)`, `encode(value, EncodeOptions)` with `Mode.COMPACT`, `READABLE` or `TYPED` and `timeDeltas`, `decode(text)` and `decode(byte[])`, `decode(text, Type.class)` and `decodeList(text, Type.class)` for your own records and beans, `MAX_DEPTH`, `version()`. `decode` reads compact, readable and typed text, any JSON and 1.x text. Errors are `JDogoException`s: `JDogoDeserializationException` for invalid text, `SecurityLimitExceededException` for limits.
 - **Fix:** encoding a tree nested deeper than 64 levels wrote text that no decoder reads; `JDogo.encode` refuses it, as Python and TypeScript do.
 - **`JDogoAI.optimize` returns `OptimizeResult(text, Receipt)`**, built on the same engine and receipt as the other SDKs (the shared receipt vectors). `Receipt` is a record (`chosen`, `reason`, `tokenizer`, `candidates`, `instructionTokens`, `savedTokens`, `savedPercent`, `fallback`, `encodeMs`, `rejected`, `budgetTokens`, `overBudget`) with `toMap()` / `fromMap()`. Options: `OptimizeOptions` (formats, tokenizer, token budget).
