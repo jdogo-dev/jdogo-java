@@ -35,6 +35,7 @@ class JDogoMcpServerTest {
         assertThat(node.get("jsonrpc").asText()).isEqualTo("2.0");
         assertThat(node.get("id").asInt()).isEqualTo(1);
         assertThat(node.get("result").get("serverInfo").get("name").asText()).isEqualTo("jdogo-mcp-server");
+        assertThat(node.get("result").get("serverInfo").get("version").asText()).isEqualTo(com.jdogo.JDogo.version());
         assertThat(node.get("result").get("capabilities").has("tools")).isTrue();
         assertThat(node.get("result").get("capabilities").has("resources")).isTrue();
     }

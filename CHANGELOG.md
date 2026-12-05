@@ -4,6 +4,11 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **`JDogoAI` stable set pinned:** only `optimize`, `onReceipt` and `ask` (with `AskResult`, `AskOptions`, `LLMCaller`) are stable; the prompt helpers, instructions, grounding and compute delegates are now marked `@Beta`. `JDogoAIStableSurfaceTest` fails if anything else becomes stable by accident.
+- **`com.jdogo.stream` (stable):** `StreamReader`, `StreamWriter`, `ColumnarBatch` and a visitor through `Streams`, the same module the other SDKs have. They wrap the readers and writers in `core.doc`, which is now internal as a whole. Errors are `JDogoException`s, as in `JDogo.decode`.
+- **`@Beta`, `@Experimental` and `@Internal` are kept at runtime** (`RetentionPolicy.RUNTIME`), so tests and tools can read them.
+- **The MCP server reports the build's version** (`serverInfo.version`), not a hard-coded `2.4.1`; the CLI jar's manifest carries `Implementation-Version`.
+
 - **Round trips (spec 2.3.1, section 7):** four values that were written but did not read back now do. Record lines (`@:`) read a list or object followed by another field (`a=[1] b=2` failed with "expected ' '"), and write a fraction with its leading zero (`b=-0.25`; `-.25` read back as text). A top-level string that starts with U+FEFF or `!JDOGO/` is now quoted (the BOM was dropped; `"!JDOGO/2 @mode TYPED"` read back as null). `RoundTripVectorsTest` runs the spec's `round_trip_vectors.json`.
 - **Mapper:** reads text as the older typed format only when it starts with `!JDOGO/2 @mode TYPED`. It used to switch whenever `@mode TYPED` appeared in the first 256 characters, so a cell or a quoted string containing it broke the document.
 - **Windows line endings:** a document with `\r\n` between lines now reads as with `\n`, as spec 2.0 requires and the other SDKs do. Before, a row ending in `\r\n` was an error ("expected '\n'"), and with `\r\n` after the header the last column's name kept the `\r`.

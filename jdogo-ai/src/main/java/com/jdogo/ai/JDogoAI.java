@@ -14,23 +14,41 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Unified public entry point for adaptive AI serialization and token minimization.
+ * Sending data to a model and asking questions over it.
+ *
+ * <p>The stable calls are the same in every JDogo SDK:
+ * <ul>
+ *   <li>{@link #optimize(Object)} and {@link #optimize(Object, OptimizeOptions)}: the cheaper of JDogo and
+ *       compact JSON, as an {@link OptimizeResult} with a {@link Receipt};</li>
+ *   <li>{@link #onReceipt(java.util.function.Consumer)}: a listener for every receipt;</li>
+ *   <li>{@link #ask(String, Object, LLMCaller)} and {@link #ask(String, Object, LLMCaller, AskOptions)}, with
+ *       {@link AskResult}, {@link AskOptions} and {@link LLMCaller}.</li>
+ * </ul>
+ *
+ * <p>Everything else here is {@link com.jdogo.api.Beta}: the 2.x comparison ({@link #analyze(Object)}), the
+ * prompt helpers (instructions, {@code formatQueryPrompt}, count grounding) and the delegates to
+ * {@link com.jdogo.ai.compute.JDogoCompute}. Beta names may change in a minor release. Encode and decode with
+ * {@link com.jdogo.JDogo}.
  */
 public final class JDogoAI {
 
     /** Concise, token-efficient instruction template for standard JDogo tables (~14 tokens). */
+    @com.jdogo.api.Beta
     public static final String JDOGO_INSTRUCTION_CONCISE =
             "JDogo: '@' header (^P prefix, $S suffix), rows newline-separated, '~' null.";
 
     /** Concise instruction template for JDogo tables with dictionary encoding (~20 tokens). */
+    @com.jdogo.api.Beta
     public static final String JDOGO_INSTRUCTION_DICT =
             "JDogo: '@' header (dictionary '@v1;v2' indexed 0,1..), rows newline-separated, '~' null.";
 
     /** Legacy descriptive instruction for backward compatibility. */
+    @com.jdogo.api.Beta
     public static final String JDOGO_INSTRUCTION =
             "The following data is formatted in JDogo (compact tabular format): '@' specifies column headers, " +
             "rows are newline-separated, and '~' represents null.";
 
+    @com.jdogo.api.Beta
     public record GroundedAnswer(Integer count, List<String> ids, boolean consistent) {}
 
     private static final Pattern COUNT_Q = Pattern.compile("\\bhow\\s+many\\b|^\\s*count\\b|\\b(?:total\\s+)?number\\s+of\\s+\\w+s\\b", Pattern.CASE_INSENSITIVE);
@@ -39,11 +57,13 @@ public final class JDogoAI {
     private static final Pattern ALREADY_LISTS = Pattern.compile("\\b(?:list|enumerate|which|ids?)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern TRAILING = Pattern.compile("\\s*(?:respond|reply|answer)\\s+with\\s+only\\b[^.?!]*[.?!]?\\s*$", Pattern.CASE_INSENSITIVE);
 
+    @com.jdogo.api.Beta
     public static boolean isCountQuestion(String q) {
         if (q == null) return false;
         return COUNT_Q.matcher(q).find() && !NOT_COUNT.matcher(q).find() && !ALREADY_LISTS.matcher(q).find();
     }
 
+    @com.jdogo.api.Beta
     public static String ground(String q, String idCol) {
         if (q == null) return "";
         String qClean = TRAILING.matcher(q).replaceAll("").stripTrailing();
@@ -53,6 +73,7 @@ public final class JDogoAI {
         return qClean + " First list the " + idCol + " of every matching row, separated by commas. Then write a final line exactly: Count: <number>";
     }
 
+    @com.jdogo.api.Beta
     public static GroundedAnswer parseGroundedAnswer(String text) {
         if (text == null) {
             return new GroundedAnswer(null, List.of(), false);
@@ -80,6 +101,7 @@ public final class JDogoAI {
         return new GroundedAnswer(count, Collections.unmodifiableList(ids), consistent);
     }
 
+    @com.jdogo.api.Beta
     public static String findIdColumn(Object data, String idColumn) {
         if (!(data instanceof List<?> list) || list.isEmpty() || !(list.get(0) instanceof Map<?, ?> firstRow)) {
             if (idColumn != null) {
@@ -127,10 +149,12 @@ public final class JDogoAI {
         return null;
     }
 
+    @com.jdogo.api.Beta
     public static String formatQueryPrompt(String question, Object data) {
         return formatQueryPrompt(question, data, null);
     }
 
+    @com.jdogo.api.Beta
     public static String formatQueryPrompt(String question, Object data, OptimizationOptions options) {
         OptimizationOptions opts = options != null ? options : OptimizationOptions.builder().build();
         String body = DocCodec.encodeLegibleKeys(data, question);
@@ -164,6 +188,7 @@ public final class JDogoAI {
      * 22-token line (prefix, suffix and null markers whether present or not) was larger than the
      * payload's whole saving over TOON. Headers with other markers keep the full concise line.
      */
+    @com.jdogo.api.Beta
     public static String conciseInstructionFor(String payload) {
         if (payload == null || !payload.startsWith("@") || payload.startsWith("@:")) return JDOGO_INSTRUCTION_CONCISE;
         int nl = payload.indexOf('\n');
@@ -182,6 +207,7 @@ public final class JDogoAI {
                 + ", rows newline-separated" + (nulls ? ", '~' null." : ".");
     }
 
+    @com.jdogo.api.Beta
     public static String instructionFor(String payload) {
         if (payload == null || payload.isEmpty() || payload.charAt(0) != '@') return JDOGO_INSTRUCTION_CONCISE;
         if (payload.startsWith("@:")) {
@@ -380,6 +406,7 @@ public final class JDogoAI {
      * '@' is dropped: a header of plain names, and rows with exactly that many cells, none empty, null
      * ('~') or quoted. Such a table needs no format instruction.
      */
+    @com.jdogo.api.Beta
     public static boolean isPlainTable(String payload) {
         if (payload == null || payload.length() < 2 || payload.charAt(0) != '@') return false;
         int nl = payload.indexOf('\n');
@@ -414,6 +441,7 @@ public final class JDogoAI {
     }
 
     /** Decodes an AUTO payload: plain CSV (see {@link #isPlainTable}) or any JDogo text. */
+    @com.jdogo.api.Beta
     public static Object decodePayload(String rawPayload) {
         if (rawPayload != null && !rawPayload.isEmpty() && isPlainTable("@" + rawPayload)) {
             return DocCodec.decode("@" + rawPayload);
@@ -785,29 +813,37 @@ public final class JDogoAI {
         );
     }
 
+    @com.jdogo.api.Beta
     public static final String COMPUTE_INSTRUCTION = com.jdogo.ai.compute.JDogoCompute.COMPUTE_INSTRUCTION;
+    @com.jdogo.api.Beta
     public static final String COMPUTE_ROUTING_INSTRUCTION = com.jdogo.ai.compute.JDogoCompute.COMPUTE_ROUTING_INSTRUCTION;
 
+    @com.jdogo.api.Beta
     public static com.jdogo.ai.compute.JDogoCompute.ComputeResult runCompute(String expr, Object data) {
         return com.jdogo.ai.compute.JDogoCompute.runCompute(expr, data);
     }
 
+    @com.jdogo.api.Beta
     public static String parseComputeAnswer(String text) {
         return com.jdogo.ai.compute.JDogoCompute.parseComputeAnswer(text);
     }
 
+    @com.jdogo.api.Beta
     public static boolean isNeedRows(String text) {
         return com.jdogo.ai.compute.JDogoCompute.isNeedRows(text);
     }
 
+    @com.jdogo.api.Beta
     public static String formatComputePrompt(String question, Object data, String view) {
         return com.jdogo.ai.compute.JDogoCompute.formatComputePrompt(question, data, view);
     }
 
+    @com.jdogo.api.Beta
     public static String formatRoutingPrompt(String question, Object data) {
         return com.jdogo.ai.compute.JDogoCompute.formatRoutingPrompt(question, data);
     }
 
+    @com.jdogo.api.Beta
     public static boolean isGroupByQuery(String expr) {
         return com.jdogo.ai.compute.JDogoCompute.isGroupByQuery(expr);
     }

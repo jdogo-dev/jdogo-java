@@ -120,7 +120,7 @@ public class JDogoMcpServer {
         
         ObjectNode serverInfo = res.putObject("serverInfo");
         serverInfo.put("name", "jdogo-mcp-server");
-        serverInfo.put("version", "2.4.1");
+        serverInfo.put("version", com.jdogo.JDogo.version());
 
         ObjectNode caps = res.putObject("capabilities");
         caps.putObject("resources").put("subscribe", false);
