@@ -50,6 +50,15 @@ class DocCodecTest {
     // ------------------------------------------------------------ curated edge cases
 
     @Test
+    void recordLinesKeepTheLeadingZero() {
+        // Spec 2.1 rule 5.6: readable output writes 0.5; ".5" in a record line would read back as text.
+        List<Object> rows = List.of(obj("A", 0.5), obj("A", 0.5));
+        String text = DocCodec.encodeLegibleKeys(rows);
+        assertThat(text).isEqualTo("@:A\n0.5\n0.5");
+        assertThat(DocCodec.decode(text).toString()).isEqualTo(DocCodec.decode("[{A:0.5},{A:0.5}]").toString());
+    }
+
+    @Test
     void windowsLineEndingsBetweenRows() {
         // Spec 2.0 section 1: a reader accepts "\n" or "\r\n" between lines; Python, TypeScript, Go, Dart and Swift do.
         for (String lf : List.of("@a,b\n1,2\n3,4", "@{}a\nk1,1\nk2,2", "@=a,b\n1,x", "@[]\n1,2\n3,4", "@a,o?{x}\n1,(2)\n2,~")) {

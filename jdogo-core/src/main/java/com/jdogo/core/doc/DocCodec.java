@@ -555,7 +555,14 @@ public final class DocCodec {
     private static void writeHybridScalar(StringBuilder sb, Object v) {
         if (v == null) { sb.append('~'); return; }
         if (v instanceof Boolean b) { sb.append(b ? "true" : "false"); return; }
-        if (v instanceof Number n) { DocEscaper.appendNumToken(sb, n); return; }
+        if (v instanceof Number n) {
+            // Readable output keeps the leading zero (spec 2.1 rule 5.6); the record-line reader takes ".5" as text.
+            int at = sb.length();
+            DocEscaper.appendNumToken(sb, n);
+            if (sb.length() > at && sb.charAt(at) == '.') sb.insert(at, '0');
+            else if (sb.length() > at + 1 && sb.charAt(at) == '-' && sb.charAt(at + 1) == '.') sb.insert(at + 1, '0');
+            return;
+        }
         String s = (String) v;
         boolean bare = !s.isEmpty() && !s.equals("~") && !s.equals("true") && !s.equals("false")
                 && !NUMBER_TOKEN.matcher(s).matches() && s.charAt(0) != '{' && s.charAt(0) != '[';
