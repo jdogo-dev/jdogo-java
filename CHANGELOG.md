@@ -11,6 +11,33 @@ All notable changes to the Java implementation. The format itself is versioned i
 - **MCP proxy rewrites only values every reader holds exactly:** a decimal a double gives back exactly is used as that double (so `1e3` is written `1000`, as in the other SDKs, not `1E+3`); a decimal no double holds, or an object key JavaScript would reorder (`"1001"`), keeps its block untouched. `DocEscaper.jsNumber` is public.
 - **Shared proxy vectors:** `McpProxyVectorsTest` replays the 37 sessions of spec 2.4's `mcp_proxy_vectors.json` byte for byte, including payload text that tries to add instructions. The `spec/` pin moves to the spec 2.4 draft.
 
+## [3.0.0] - Unreleased
+
+The stable API: the same five calls as every JDogo SDK, and a stability mark on everything else. The format does not change: spec 2.3.1, the same bytes as 2.4.
+
+- **`com.jdogo.JDogo` (jdogo-core):** `encode(value)`, `encode(value, EncodeOptions)` with `Mode.COMPACT`, `READABLE` or `TYPED` and `timeDeltas`, `decode(text)` and `decode(byte[])`, `MAX_DEPTH`, `version()`. `decode` reads compact, readable and typed text, any JSON and 1.x text. Errors are `JDogoException`s: `JDogoDeserializationException` for invalid text, `SecurityLimitExceededException` for limits.
+- **Fix:** encoding a tree nested deeper than 64 levels wrote text that no decoder reads; `JDogo.encode` refuses it, as Python and TypeScript do.
+- **`JDogoAI.optimize` returns `OptimizeResult(text, Receipt)`**, built on the same engine and receipt as the other SDKs (the shared receipt vectors). `Receipt` is a record (`chosen`, `reason`, `tokenizer`, `candidates`, `instructionTokens`, `savedTokens`, `savedPercent`, `fallback`, `encodeMs`, `rejected`, `budgetTokens`, `overBudget`) with `toMap()` / `fromMap()`. Options: `OptimizeOptions` (formats, tokenizer, token budget).
+- **`JDogoAI.onReceipt(Consumer<Receipt>)`** gives typed receipts.
+- **`JDogoAI.ask(question, rows, llm, AskOptions)`** replaces the overloads with boolean flags.
+- **The detailed comparison moves to `JDogoAI.analyze`** (`@Beta`): what `JDogoAI.optimize` returned in 2.x (`OptimizationResult`, every candidate's metrics, `formatPrompt`).
+- **Stability marks:** `@Beta`, `@Experimental` and `@Internal` in `com.jdogo.api`. Internal: the codec packages (`core.codec`, `core.format`, `core.lexer`, `core.mapper`, `core.reflect`, `format.*`) and `core.doc` apart from its streaming classes. Beta: `ai.compute`, `ai.optimizer`, `ai.tokenizer`, the `Optimization*` classes, `CostEstimator`, `AccuracyRiskEstimator`. Experimental: the context modules.
+- **Kotlin:** `toJDogo(mode, timeDeltas)`, `decodeJDogo()`, and, with `jdogo-ai` (now an optional dependency of `jdogo-kotlin`), `optimize(...)` with named arguments and destructuring, `ask(question, rows) { prompt -> ... }` and `onReceipt { }`.
+- **1.x:** Java writes 1.x text only for reference tracking (shared and cyclic objects through the mapper), which stays; reading 1.x text stays, as spec 2.1 rule 10.3 requires.
+
+### Upgrading from 2.x
+
+| 2.x | 3.0 |
+|---|---|
+| `DocCodec.encode(v)` | `JDogo.encode(v)` (`DocCodec` is `@Internal`) |
+| `DocCodec.decode(s)`, `mapper.decode(s, Object.class)` | `JDogo.decode(s)` |
+| `DocCodec.encodeLegibleKeys(v)` | `JDogo.encode(v, EncodeOptions.of(Mode.READABLE))` |
+| `DocCodec.encode(v, new DocCodec.EncodeOptions(true))` | `JDogo.encode(v, new EncodeOptions(Mode.COMPACT, true))` |
+| `JDogoOptimizer.create().optimize(v)` → `OptimizedPayload` with a `Map` receipt | `JDogoAI.optimize(v)` → `OptimizeResult` with a `Receipt` (`JDogoOptimizer` stays as the `@Beta` engine) |
+| `JDogoOptimizer.onReceipt(Consumer<Map<String,Object>>)` | `JDogoAI.onReceipt(Consumer<Receipt>)` |
+| `JDogoAI.optimize(v[, OptimizationOptions])` → `OptimizationResult` | `JDogoAI.analyze(v[, OptimizationOptions])` (`@Beta`) |
+| `JDogoAI.ask(q, rows, llm, fallback)`, `ask(q, rows, llm, fallback, groupBy)` | `JDogoAI.ask(q, rows, llm, new AskOptions(fallback, groupBy))` |
+
 ## [2.4.1] - 2026-12-04
 
 - **MCP proxy no longer drops text after a JSON value.** A tool result whose text block was a JSON value followed by more text, such as `[...] (showing 24 of 500 users)`, was rewritten from the JSON alone, and the rest was lost (2.1.0 to 2.4.0). Such blocks now pass through unchanged. If you run `jdogo-cli mcp proxy`, upgrade.

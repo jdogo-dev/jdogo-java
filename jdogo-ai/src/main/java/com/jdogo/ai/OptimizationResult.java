@@ -8,6 +8,7 @@ import java.util.Map;
 /**
  * Result of adaptive serialization optimization by JDogoAI.
  */
+@com.jdogo.api.Beta
 public record OptimizationResult(
         FormatMode selectedFormat,
         String encodedPayload,
