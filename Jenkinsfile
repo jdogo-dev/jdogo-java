@@ -64,7 +64,7 @@ pipeline {
             -v "$HOST_WORKSPACE":/workspace -v "$SHARED_M2_VOLUME":/tmp/.m2 \
             --entrypoint /bin/sh "$MAVEN_IMAGE" \
             -c 'cd /workspace && mkdir -p /tmp/.m2/repository && mvn -B -Dmaven.repo.local=/tmp/.m2/repository clean verify'
-          java_cli=$(ls jdogo-cli/target/jdogo-cli-*[0-9].jar)
+          java_cli=$(ls jdogo-cli/target/jdogo-cli-*[0-9T].jar)
           sha256sum "$java_cli" | tee jdogo-cli/target/SHA256SUMS
         '''
         junit allowEmptyResults: true, testResults: '**/target/surefire-reports/*.xml'
