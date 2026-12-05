@@ -21,7 +21,8 @@ import java.nio.charset.StandardCharsets;
  * Object back = JDogo.decode(text);    // JDogo text (or JSON) -> maps, lists and scalars
  * }</pre>
  * {@code optimize}, {@code ask} and {@code onReceipt} are in {@code JDogoAI} ({@code jdogo-ai}). To read text into
- * your own classes and records, use {@link JDogoMapper}.
+ * your own records and beans, use {@link #decode(String, Class)} and {@link #decodeList(String, Class)}; for
+ * configurable limits, generic types and streams, use {@link JDogoMapper}.
  */
 public final class JDogo {
 
@@ -115,6 +116,38 @@ public final class JDogo {
         if (!text.isEmpty() && text.charAt(0) == '\uFEFF') i = 1;
         while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
         return text.startsWith("!JDOGO/2", i);
+    }
+
+    /**
+     * Read JDogo text into one value of your own type: a record, a bean, an enum or a {@code java.time} value
+     * ({@code JDogo.decode(text, Invoice.class)}). Fields are matched by name, as {@link #encode} wrote them.
+     */
+    public static <T> T decode(String text, Class<T> type) {
+        Object tree = decode(text);
+        try {
+            return DocBinder.fromTree(tree, type);
+        } catch (JDogoException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new JDogoDeserializationException("cannot read " + type.getSimpleName() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** Read a JDogo table (or a JSON array) into a list of your own type: {@code JDogo.decodeList(text, Order.class)}. */
+    public static <T> java.util.List<T> decodeList(String text, Class<T> type) {
+        Object tree = decode(text);
+        if (!(tree instanceof java.util.List<?> rows)) {
+            throw new JDogoDeserializationException("expected a table or a list, got " + (tree == null ? "null" : tree.getClass().getSimpleName()));
+        }
+        java.util.List<T> out = new java.util.ArrayList<>(rows.size());
+        try {
+            for (Object row : rows) out.add(DocBinder.fromTree(row, type));
+        } catch (JDogoException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new JDogoDeserializationException("cannot read " + type.getSimpleName() + ": " + e.getMessage(), e);
+        }
+        return out;
     }
 
     /** {@link #decode(String)} for UTF-8 bytes. */

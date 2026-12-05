@@ -15,7 +15,7 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 The stable API: the same five calls as every JDogo SDK, and a stability mark on everything else. The format does not change: spec 2.3.1, the same bytes as 2.4.
 
-- **`com.jdogo.JDogo` (jdogo-core):** `encode(value)`, `encode(value, EncodeOptions)` with `Mode.COMPACT`, `READABLE` or `TYPED` and `timeDeltas`, `decode(text)` and `decode(byte[])`, `MAX_DEPTH`, `version()`. `decode` reads compact, readable and typed text, any JSON and 1.x text. Errors are `JDogoException`s: `JDogoDeserializationException` for invalid text, `SecurityLimitExceededException` for limits.
+- **`com.jdogo.JDogo` (jdogo-core):** `encode(value)`, `encode(value, EncodeOptions)` with `Mode.COMPACT`, `READABLE` or `TYPED` and `timeDeltas`, `decode(text)` and `decode(byte[])`, `decode(text, Type.class)` and `decodeList(text, Type.class)` for your own records and beans, `MAX_DEPTH`, `version()`. `decode` reads compact, readable and typed text, any JSON and 1.x text. Errors are `JDogoException`s: `JDogoDeserializationException` for invalid text, `SecurityLimitExceededException` for limits.
 - **Fix:** encoding a tree nested deeper than 64 levels wrote text that no decoder reads; `JDogo.encode` refuses it, as Python and TypeScript do.
 - **`JDogoAI.optimize` returns `OptimizeResult(text, Receipt)`**, built on the same engine and receipt as the other SDKs (the shared receipt vectors). `Receipt` is a record (`chosen`, `reason`, `tokenizer`, `candidates`, `instructionTokens`, `savedTokens`, `savedPercent`, `fallback`, `encodeMs`, `rejected`, `budgetTokens`, `overBudget`) with `toMap()` / `fromMap()`. Options: `OptimizeOptions` (formats, tokenizer, token budget).
 - **`JDogoAI.onReceipt(Consumer<Receipt>)`** gives typed receipts.
@@ -31,6 +31,8 @@ The stable API: the same five calls as every JDogo SDK, and a stability mark on 
 |---|---|
 | `DocCodec.encode(v)` | `JDogo.encode(v)` (`DocCodec` is `@Internal`) |
 | `DocCodec.decode(s)`, `mapper.decode(s, Object.class)` | `JDogo.decode(s)` |
+| `DocCodec.decodeRecords(s, Order.class)`, `DocBinder.fromTree(tree, Order.class)` | `JDogo.decodeList(s, Order.class)`, `JDogo.decode(s, Order.class)` |
+| `DocCodec.encodeRecords(orders)` | `JDogo.encode(orders)` |
 | `DocCodec.encodeLegibleKeys(v)` | `JDogo.encode(v, EncodeOptions.of(Mode.READABLE))` |
 | `DocCodec.encode(v, new DocCodec.EncodeOptions(true))` | `JDogo.encode(v, new EncodeOptions(Mode.COMPACT, true))` |
 | `JDogoOptimizer.create().optimize(v)` → `OptimizedPayload` with a `Map` receipt | `JDogoAI.optimize(v)` → `OptimizeResult` with a `Receipt` (`JDogoOptimizer` stays as the `@Beta` engine) |

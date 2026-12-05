@@ -121,11 +121,12 @@ The stable core is the same five calls in every JDogo SDK:
 |---|---|---|
 | `JDogo.encode(value)`, `JDogo.encode(value, EncodeOptions)` | `jdogo-core` | Data (maps, lists, records, beans) to JDogo text. `Mode.READABLE` keeps full keys for logs; `Mode.TYPED` adds a marker line; `timeDeltas` writes timestamp columns as differences. |
 | `JDogo.decode(text)` | `jdogo-core` | JDogo text, or any JSON, back to maps, lists and scalars. Invalid text throws `JDogoDeserializationException`; limits throw `SecurityLimitExceededException`; both are `JDogoException`s. |
+| `JDogo.decode(text, Order.class)`, `JDogo.decodeList(text, Order.class)` | `jdogo-core` | The same, into your own records and beans. |
 | `JDogoAI.optimize(value)` | `jdogo-ai` | The cheaper of JDogo and JSON for a prompt, with a typed `Receipt`. |
 | `JDogoAI.ask(question, rows, llm)` | `jdogo-ai` | An answer computed over your rows, with the expression, the rows used and an independent check. `AskOptions` turns on group-by. |
 | `JDogoAI.onReceipt(listener)` | `jdogo-ai` | Log or export every `optimize` receipt. |
 
-`JDogoMapper` reads text into your own classes and records. Everything else is marked: `@Beta` (may change in a minor release: the optimizer engine, compute, tokenizers, `JDogoAI.analyze`), `@Experimental` (context sync) or `@Internal` (codec internals such as `DocCodec`; may change in any release). Unmarked code in the documented packages is stable until the next major version.
+`JDogoMapper` adds configurable limits, generic types and streams. Everything else is marked: `@Beta` (may change in a minor release: the optimizer engine, compute, tokenizers, `JDogoAI.analyze`), `@Experimental` (context sync) or `@Internal` (codec internals such as `DocCodec`; may change in any release). Unmarked code in the documented packages is stable until the next major version.
 
 Upgrading from 2.x: see the [changelog](CHANGELOG.md#300---unreleased).
 

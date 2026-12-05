@@ -71,6 +71,15 @@ class JDogoTest {
     }
 
     @Test
+    void typedDecode() {
+        List<Order> orders = List.of(new Order(1, "A-1", 2), new Order(2, "B-7", 1));
+        String text = JDogo.encode(orders);
+        assertThat(JDogo.decodeList(text, Order.class)).isEqualTo(orders);
+        assertThat(JDogo.decode(JDogo.encode(orders.get(1)), Order.class)).isEqualTo(orders.get(1));
+        assertThatThrownBy(() -> JDogo.decodeList("{a:1}", Order.class)).isInstanceOf(JDogoDeserializationException.class);
+    }
+
+    @Test
     void readsOneDotXText() {
         // Spec 2.1 rule 10.3: text written by 1.x still reads.
         assertThat(JDogo.decode("@id,name\n1|Ana\n2|Bo")).isEqualTo(List.of(Map.of("id", 1, "name", "Ana"), Map.of("id", 2, "name", "Bo")));
