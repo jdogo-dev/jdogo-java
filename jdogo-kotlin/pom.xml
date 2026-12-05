@@ -13,7 +13,7 @@
 
     <artifactId>jdogo-kotlin</artifactId>
     <name>JDogo Kotlin Extensions</name>
-    <description>Idiomatic Kotlin extension functions and reified type helpers for JDogo 2.0</description>
+    <description>Kotlin for JDogo: toJDogo, reified decodeJDogo, data classes, and suspend ask</description>
 
     <properties>
         <kotlin.version>2.0.21</kotlin.version>
