@@ -4,6 +4,8 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## [Unreleased]
 
+- **Release hardening:** the publishing job runs in the `release` environment. Add required reviewers and move any publishing secrets there (see the hub's RELEASING.md), so a tag cannot publish without an approval.
+
 - **Round trips (spec 2.3.1, section 7):** four values that were written but did not read back now do. Record lines (`@:`) read a list or object followed by another field (`a=[1] b=2` failed with "expected ' '"), and write a fraction with its leading zero (`b=-0.25`; `-.25` read back as text). A top-level string that starts with U+FEFF or `!JDOGO/` is now quoted (the BOM was dropped; `"!JDOGO/2 @mode TYPED"` read back as null). `RoundTripVectorsTest` runs the spec's `round_trip_vectors.json`.
 - **Mapper:** reads text as the older typed format only when it starts with `!JDOGO/2 @mode TYPED`. It used to switch whenever `@mode TYPED` appeared in the first 256 characters, so a cell or a quoted string containing it broke the document.
 - **Windows line endings:** a document with `\r\n` between lines now reads as with `\n`, as spec 2.0 requires and the other SDKs do. Before, a row ending in `\r\n` was an error ("expected '\n'"), and with `\r\n` after the header the last column's name kept the `\r`.
