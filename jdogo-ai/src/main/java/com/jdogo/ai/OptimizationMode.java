@@ -3,6 +3,7 @@ package com.jdogo.ai;
 /**
  * Serialization modes for JDogoAI.
  */
+@com.jdogo.api.Beta
 public enum OptimizationMode {
     /**
      * Adaptively evaluates candidate representations (Compact JSON, JDogo Standard,

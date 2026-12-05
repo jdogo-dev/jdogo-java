@@ -10,8 +10,8 @@
 JDogo is a compact, lossless text format for structured data, built for language models. It writes your rows as a table, each key once, so a model reads about **half the tokens of JSON**, and `decode()` gives you back **exactly** the value you sent: same types, same numbers, same keys.
 
 ```java
-String text = DocCodec.encode(rows);   // send this to the model
-Object back = DocCodec.decode(text);   // every value back, exactly
+String text = JDogo.encode(rows);   // send this to the model
+Object back = JDogo.decode(text);   // every value back, exactly
 ```
 
 This is the reference implementation of the format, for Java 17 and newer, with Spring Boot, Jackson, Kotlin and MCP integrations. **[Try it on your own data in the playground →](https://jdogo.dev/playground)**
@@ -76,10 +76,10 @@ implementation("dev.jdogo:jdogo-core")
 ## Quick start
 
 ```java
-import com.jdogo.core.doc.DocCodec;
+import com.jdogo.JDogo;
 
-String text = DocCodec.encode(orders);
-Object back = DocCodec.decode(text);   // equals orders
+String text = JDogo.encode(orders);
+Object back = JDogo.decode(text);   // equals orders
 ```
 
 ```text
@@ -95,9 +95,9 @@ The header names each column once. `id+` stores the step between rows instead of
 ### Send whichever format is cheaper
 
 ```java
-OptimizedPayload p = JDogoOptimizer.create().optimize(rows);
-p.content();   // JDogo, or JSON when the model's instruction would cost more than JDogo saves
-p.receipt();   // chosen format, reason, tokens of each candidate, tokens saved after the instruction
+OptimizeResult r = JDogoAI.optimize(rows);
+r.text();      // JDogo, or JSON when the model's instruction would cost more than JDogo saves
+r.receipt();   // a Receipt: chosen format, reason, tokens of each candidate, tokens saved after the instruction
 ```
 
 ### Exact answers with `ask()`
@@ -113,6 +113,23 @@ res.rowRefs();     // [1002, 1004, 1006]  the rows behind the answer
 res.check();       // "passed": a second, independent evaluator agrees
 ```
 
+### The API and its stability
+
+The stable core is the same five calls in every JDogo SDK:
+
+| Call | Module | Does |
+|---|---|---|
+| `JDogo.encode(value)`, `JDogo.encode(value, EncodeOptions)` | `jdogo-core` | Data (maps, lists, records, beans) to JDogo text. `Mode.READABLE` keeps full keys for logs; `Mode.TYPED` adds a marker line; `timeDeltas` writes timestamp columns as differences. |
+| `JDogo.decode(text)` | `jdogo-core` | JDogo text, or any JSON, back to maps, lists and scalars. Invalid text throws `JDogoDeserializationException`; limits throw `SecurityLimitExceededException`; both are `JDogoException`s. |
+| `JDogo.decode(text, Order.class)`, `JDogo.decodeList(text, Order.class)` | `jdogo-core` | The same, into your own records and beans. |
+| `JDogoAI.optimize(value)` | `jdogo-ai` | The cheaper of JDogo and JSON for a prompt, with a typed `Receipt`. |
+| `JDogoAI.ask(question, rows, llm)` | `jdogo-ai` | An answer computed over your rows, with the expression, the rows used and an independent check. `AskOptions` turns on group-by. |
+| `JDogoAI.onReceipt(listener)` | `jdogo-ai` | Log or export every `optimize` receipt. |
+
+`JDogoMapper` adds configurable limits, generic types and streams. Everything else is marked: `@Beta` (may change in a minor release: the optimizer engine, compute, tokenizers, `JDogoAI.analyze`), `@Experimental` (context sync) or `@Internal` (codec internals such as `DocCodec`; may change in any release). Unmarked code in the documented packages is stable until the next major version.
+
+Upgrading from 2.x: see the [changelog](CHANGELOG.md#300---unreleased).
+
 ### Agents and MCP
 
 ```bash
@@ -124,7 +141,20 @@ java -jar jdogo-cli-2.4.1.jar mcp proxy -- <any MCP server command>   # shrink a
 
 ### Kotlin
 
-Add `jdogo-kotlin` next to `jdogo-core` (Kotlin 2.0 and newer). Its reified extensions let the mapper infer the target type, and data classes marked `@JvmRecord` bind field by field:
+Add `jdogo-kotlin` next to `jdogo-core` (Kotlin 2.0 and newer):
+
+```kotlin
+import com.jdogo.kotlin.*
+
+val text = rows.toJDogo()                       // or toJDogo(mode = JDogo.Mode.READABLE)
+val back = text.decodeJDogo()
+
+// with jdogo-ai on the classpath
+val (prompt, receipt) = optimize(rows, tokenBudget = 4_000)
+val res = ask("How many orders are pending?", orders) { p -> callModel(p) }
+```
+
+Its reified extensions let the mapper infer the target type, and data classes marked `@JvmRecord` bind field by field:
 
 ```kotlin
 package com.example
@@ -151,11 +181,11 @@ val users: List<User> = mapper.decodeList("@id,username,active\n1,alice,true\n2,
 
 | Artifact | What |
 |---|---|
-| `jdogo-core` | The codec (`DocCodec`), streaming reader and writer, columnar reader, object binding, schemas, and the compact, typed and JSON codecs |
-| `jdogo-ai` | `JDogoAI` (prompts, `ask()`, compute), `JDogoOptimizer` (with `onReceipt` for logging and metrics), cost estimates, o200k and cl100k token counts (add `com.knuddels:jtokkit` for exact counts; otherwise they are estimated) |
+| `jdogo-core` | `JDogo` (encode, decode), `JDogoMapper` (your classes and records), streaming reader and writer, columnar reader, schemas |
+| `jdogo-ai` | `JDogoAI` (`optimize`, `ask`, `onReceipt`), the optimizer engine, compute, cost estimates, o200k and cl100k token counts (add `com.knuddels:jtokkit` for exact counts; otherwise they are estimated) |
 | `jdogo-spring-boot-starter` | `application/jdogo` content negotiation for Spring MVC |
 | `jdogo-jackson` | Jackson tree codec |
-| `jdogo-kotlin` | Kotlin extensions (Kotlin 2.0 and newer) |
+| `jdogo-kotlin` | Kotlin extensions (Kotlin 2.0 and newer): `toJDogo()`, `decodeJDogo()`, reified `decode<T>`, and `optimize` / `ask` with named arguments when `jdogo-ai` is present |
 | `jdogo-mcp` | MCP server and MCP proxy |
 | `jdogo-context`, `jdogo-context-redis` | Context sync (experimental): versioned snapshots, deltas, HMAC-signed envelopes; in-memory and Redis stores |
 | `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `schema`, `validate`, `benchmark`, `mcp` |
@@ -163,7 +193,7 @@ val users: List<User> = mapper.decodeList("@id,username,active\n1,alice,true\n2,
 
 ## One format, six languages
 
-This library implements **JDogo spec 2.3** and is the reference the shared fixtures are generated from. It writes the same bytes as the other implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
+This library implements **JDogo spec 2.3.1** and is the reference the shared fixtures are generated from. It writes the same bytes as the other implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
 
 | Language | Package |
 |---|---|

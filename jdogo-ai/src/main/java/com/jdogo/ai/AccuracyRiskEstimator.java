@@ -6,6 +6,7 @@ import com.jdogo.api.FormatMode;
  * Statistically calibrated risk model assessing the comprehension risk of numeric dictionary
  * and prefix compression on structured data payloads for specific LLM model tiers.
  */
+@com.jdogo.api.Beta
 public final class AccuracyRiskEstimator {
 
     public enum ModelTier {

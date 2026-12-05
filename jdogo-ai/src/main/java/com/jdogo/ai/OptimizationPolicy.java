@@ -3,6 +3,7 @@ package com.jdogo.ai;
 /**
  * Policy governing the balance between compression depth and LLM comprehension reliability.
  */
+@com.jdogo.api.Beta
 public enum OptimizationPolicy {
     /**
      * Prioritizes model comprehension accuracy and eliminates dictionary index-shift risk.
