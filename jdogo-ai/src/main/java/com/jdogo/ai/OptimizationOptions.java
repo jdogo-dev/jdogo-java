@@ -2,6 +2,7 @@ package com.jdogo.ai;
 
 import com.jdogo.ai.tokenizer.EncodingType;
 
+@com.jdogo.api.Beta
 public class OptimizationOptions {
     private final String model;
     private final OptimizationMode mode;

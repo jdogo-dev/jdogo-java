@@ -426,11 +426,53 @@ public final class JDogoAI {
 
     private JDogoAI() {}
 
-    public static OptimizationResult optimize(Object data) {
-        return optimize(data, OptimizationOptions.builder().build());
+    private static final com.jdogo.ai.optimizer.JDogoOptimizer DEFAULT_OPTIMIZER = OptimizeOptions.DEFAULT.toOptimizer();
+
+    /**
+     * The cheaper of JDogo and compact JSON for sending {@code data} to a model, with a {@link Receipt}.
+     * JDogo is charged its text plus the instruction a model needs to read it, and is only offered if it
+     * decodes back to {@code data}. Same rules and receipt as {@code optimize} in every JDogo SDK.
+     */
+    public static OptimizeResult optimize(Object data) {
+        return toResult(DEFAULT_OPTIMIZER.optimize(data));
     }
 
-    public static OptimizationResult optimize(Object data, OptimizationOptions options) {
+    /** {@link #optimize(Object)} with options: formats to measure, tokenizer, token budget. */
+    public static OptimizeResult optimize(Object data, OptimizeOptions options) {
+        if (options == null || options.equals(OptimizeOptions.DEFAULT)) return optimize(data);
+        return toResult(options.toOptimizer().optimize(data));
+    }
+
+    private static OptimizeResult toResult(com.jdogo.ai.optimizer.OptimizedPayload p) {
+        return new OptimizeResult(p.content(), Receipt.fromMap(p.receipt()));
+    }
+
+    /**
+     * Calls {@code listener} with the receipt after every {@code optimize}, for logging and metrics. A listener
+     * that throws is logged as a warning and never breaks {@code optimize}. Close the handle to remove it.
+     *
+     * <pre>{@code
+     * AutoCloseable stop = JDogoAI.onReceipt(r -> log.info("jdogo {} saved {} tokens", r.chosen(), r.savedTokens()));
+     * }</pre>
+     */
+    public static AutoCloseable onReceipt(java.util.function.Consumer<Receipt> listener) {
+        java.util.Objects.requireNonNull(listener, "listener");
+        return com.jdogo.ai.optimizer.JDogoOptimizer.onReceipt(m -> listener.accept(Receipt.fromMap(m)));
+    }
+
+    /**
+     * Measures every candidate format (compact, typed, adaptive, JSON) with its instruction, and returns the
+     * detailed comparison and the prompt helpers ({@link OptimizationResult#formatPrompt(String)}). For sending
+     * data, {@link #optimize(Object)} is the stable call.
+     */
+    @com.jdogo.api.Beta
+    public static OptimizationResult analyze(Object data) {
+        return analyze(data, OptimizationOptions.builder().build());
+    }
+
+    /** {@link #analyze(Object)} with options. */
+    @com.jdogo.api.Beta
+    public static OptimizationResult analyze(Object data, OptimizationOptions options) {
         if (options == null) {
             options = OptimizationOptions.builder().build();
         }
@@ -861,15 +903,41 @@ public final class JDogoAI {
         return Collections.unmodifiableMap(merged);
     }
 
+    /**
+     * Options for {@link #ask(String, Object, LLMCaller, AskOptions)}.
+     *
+     * @param fallbackEnabled let the model read the rows when it cannot write an expression (default true)
+     * @param allowGroupBy    allow group-by, top N, rank, percent and median expressions (default false)
+     */
+    public record AskOptions(boolean fallbackEnabled, boolean allowGroupBy) {
+        /** Fallback on, group-by off. */
+        public static final AskOptions DEFAULT = new AskOptions(true, false);
+
+        public AskOptions withFallback(boolean enabled) {
+            return new AskOptions(enabled, allowGroupBy);
+        }
+
+        public AskOptions withGroupBy(boolean allowed) {
+            return new AskOptions(fallbackEnabled, allowed);
+        }
+    }
+
+    /**
+     * Answers {@code question} over {@code data}: the model writes a short expression, JDogo computes the answer
+     * over every row and checks it with a second, independent evaluator. Same pipeline as {@code ask} in every
+     * JDogo SDK.
+     */
     public static AskResult ask(String question, Object data, LLMCaller llm) {
-        return ask(question, data, llm, true, false);
+        return ask(question, data, llm, AskOptions.DEFAULT);
     }
 
-    public static AskResult ask(String question, Object data, LLMCaller llm, boolean fallbackEnabled) {
-        return ask(question, data, llm, fallbackEnabled, false);
+    /** {@link #ask(String, Object, LLMCaller)} with options. */
+    public static AskResult ask(String question, Object data, LLMCaller llm, AskOptions options) {
+        AskOptions o = options == null ? AskOptions.DEFAULT : options;
+        return askImpl(question, data, llm, o.fallbackEnabled(), o.allowGroupBy());
     }
 
-    public static AskResult ask(String question, Object data, LLMCaller llm, boolean fallbackEnabled, boolean allowGroupBy) {
+    private static AskResult askImpl(String question, Object data, LLMCaller llm, boolean fallbackEnabled, boolean allowGroupBy) {
         String qClean = question != null ? question.trim() : "";
 
         // Step 1: Routing prompt with schema card
