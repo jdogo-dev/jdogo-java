@@ -205,11 +205,15 @@ This library implements **JDogo spec 2.3.1** and is the reference the shared fix
 | Java 17+ and Kotlin | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
 | Python | `pip install jdogo` |
 | TypeScript / JavaScript | `npm install jdogo` |
-| Go | `go get github.com/jdogo-dev/jdogo-go/v2` ([jdogo-go](https://github.com/jdogo-dev/jdogo-go)) |
+| Go | `go get github.com/jdogo-dev/jdogo-go/v3` ([jdogo-go](https://github.com/jdogo-dev/jdogo-go)) |
 | Dart and Flutter | `dart pub add jdogo` ([jdogo-dart](https://github.com/jdogo-dev/jdogo-dart)) |
 | Swift | Swift Package Manager ([jdogo-swift](https://github.com/jdogo-dev/jdogo-swift)) |
+| C# and .NET | `dotnet add package JDogo` ([jdogo-csharp](https://github.com/jdogo-dev/jdogo-csharp)) |
+| Rust | `cargo add jdogo` ([jdogo-rust](https://github.com/jdogo-dev/jdogo-rust)) |
+| PHP | `composer require jdogo/jdogo` ([jdogo-php](https://github.com/jdogo-dev/jdogo-php)) |
+| Ruby | `gem install jdogo` ([jdogo-ruby](https://github.com/jdogo-dev/jdogo-ruby)) |
 
-The Go, Dart and Swift SDKs are the codec; the AI features (`ask()`, the prompt builder, the optimizer, MCP) are in Java, Python and TypeScript.
+The Go, Dart, Swift, C#, Rust, PHP and Ruby SDKs are the codec, with the same `encode` and `decode`; the AI features (`ask()`, the prompt builder, the optimizer, MCP) are in Java, Python and TypeScript.
 
 ## Learn more
 
