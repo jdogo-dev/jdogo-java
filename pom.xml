@@ -23,13 +23,10 @@
 
     <developers>
         <developer>
-            <id>khaledmos3ad</id>
-            <name>Khaled Mosad</name>
-            <email>khaled.mos3ad.mohamed@gmail.com</email>
-            <roles>
-                <role>Author</role>
-                <role>Lead Architect</role>
-            </roles>
+            <id>jdogo</id>
+            <name>JDogo Project</name>
+            <organization>JDogo</organization>
+            <organizationUrl>https://jdogo.dev</organizationUrl>
         </developer>
     </developers>
 
