@@ -6,6 +6,7 @@ import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.codec.BuiltInCodecs;
 import com.jdogo.core.doc.DocBinder;
 import com.jdogo.core.doc.DocCodec;
+import com.jdogo.core.doc.DocLimitException;
 import com.jdogo.core.codec.ReferenceTracker;
 import com.jdogo.core.format.FormatCodec;
 import com.jdogo.core.format.FormatCodecRegistry;
@@ -213,7 +214,7 @@ public class CompactFormatCodec implements FormatCodec {
 
     private void writeValue(Object val, Writer writer, JDogoConfig config, ReferenceTracker refTracker, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
-            throw new IllegalArgumentException("Maximum depth exceeded: " + depth + " > " + config.getMaxDepth());
+            throw new DocLimitException("Maximum depth exceeded: " + depth + " > " + config.getMaxDepth());
         }
         if (val == null) {
             writer.write("~");
@@ -300,22 +301,22 @@ public class CompactFormatCodec implements FormatCodec {
                 return (T) new ArrayList<>();
             }
             try {
-                return (T) DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
+                return (T) DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize(), config.getMaxExpansion());
             } catch (Exception e) {
                 // Only text carrying 1.x markers ('|' rows, {k=v}) goes to the 1.x reader; anything else that
                 // does not parse is an error, never invented values.
-                if (String.valueOf(e.getMessage()).startsWith("Maximum") || !DocCodec.looksV1(text)) throw e;
+                if (e instanceof DocLimitException || !DocCodec.looksV1(text)) throw e;
             }
         } else if (BuiltInCodecs.isScalar(type) && text.startsWith("\"")) {
-            Object v = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
+            Object v = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize(), config.getMaxExpansion());
             return (T) BuiltInCodecs.parseScalar(String.valueOf(v), type);
         } else if (!BuiltInCodecs.isScalar(type) && !isLegacyPayload(text)) {
             // A 2.x document (from any SDK) bound to a record, bean or collection of them.
             Object tree;
             try {
-                tree = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize());
+                tree = DocCodec.decode(text, config.getMaxDepth(), config.getMaxCollectionSize(), config.getMaxExpansion());
             } catch (IllegalArgumentException e) {
-                if (String.valueOf(e.getMessage()).startsWith("Maximum") || !DocCodec.looksV1(text)) throw e;
+                if (e instanceof DocLimitException || !DocCodec.looksV1(text)) throw e;
                 tree = LEGACY; // not a 2.x document but 1.x text: read below
             }
             if (tree != LEGACY) {
@@ -472,7 +473,7 @@ public class CompactFormatCodec implements FormatCodec {
 
     private Object parseDynamicValue(String raw, JDogoConfig config, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
-            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+            throw new DocLimitException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
         }
         if (raw == null || "~".equals(raw) || "null".equals(raw)) {
             return null;
@@ -506,7 +507,7 @@ public class CompactFormatCodec implements FormatCodec {
 
     private Object parseFieldValue(String raw, Class<?> type, Type genericType, JDogoConfig config, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
-            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+            throw new DocLimitException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
         }
         if (type == Object.class) {
             return parseDynamicValue(raw, config, depth);

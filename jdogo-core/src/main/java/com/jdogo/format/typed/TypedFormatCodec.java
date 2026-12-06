@@ -6,6 +6,7 @@ import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.codec.BuiltInCodecs;
 import com.jdogo.core.codec.ReferenceTracker;
 import com.jdogo.core.doc.DocCodec;
+import com.jdogo.core.doc.DocLimitException;
 import com.jdogo.core.format.FormatCodec;
 import com.jdogo.core.format.FormatCodecRegistry;
 import com.jdogo.core.lexer.StringEscapeUtils;
@@ -196,7 +197,7 @@ public class TypedFormatCodec implements FormatCodec {
 
     private void writeValue(Object val, Writer writer, JDogoConfig config, ReferenceTracker refTracker, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
-            throw new IllegalArgumentException("Maximum depth exceeded: " + depth + " > " + config.getMaxDepth());
+            throw new DocLimitException("Maximum depth exceeded: " + depth + " > " + config.getMaxDepth());
         }
         if (val == null) {
             writer.write("~");
@@ -275,7 +276,7 @@ public class TypedFormatCodec implements FormatCodec {
         String text = all.toString();
         String docMarker = "!JDOGO/2 @doc\n";
         if (text.startsWith(docMarker)) {
-            Object tree = DocCodec.decode(text.substring(docMarker.length()), config.getMaxDepth(), config.getMaxCollectionSize());
+            Object tree = DocCodec.decode(text.substring(docMarker.length()), config.getMaxDepth(), config.getMaxCollectionSize(), config.getMaxExpansion());
             return com.jdogo.core.doc.DocBinder.fromTree(tree, genericType != null ? genericType : type);
         }
         reader = new java.io.StringReader(text);
@@ -397,7 +398,7 @@ public class TypedFormatCodec implements FormatCodec {
 
     private Object parseDynamicValue(String raw, JDogoConfig config, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
-            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+            throw new DocLimitException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
         }
         if (raw == null || "~".equals(raw) || "null".equals(raw)) {
             return null;
@@ -431,7 +432,7 @@ public class TypedFormatCodec implements FormatCodec {
 
     private Object parseFieldValue(String raw, Class<?> type, Type genericType, JDogoConfig config, int depth) throws Exception {
         if (depth > config.getMaxDepth()) {
-            throw new IllegalArgumentException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
+            throw new DocLimitException("Maximum deserialization depth exceeded: " + depth + " > " + config.getMaxDepth());
         }
         if (type == Object.class) {
             return parseDynamicValue(raw, config, depth);

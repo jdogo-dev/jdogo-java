@@ -44,7 +44,7 @@ public class JDogoCoreMapper implements JDogoMapper {
     public <T> T decode(String payload, Class<T> type) {
         if (payload == null || payload.isBlank()) return null;
         if ((long) payload.length() * 2 > config.getMaxPayloadBytes()) {
-            throw new JDogoDeserializationException("Payload size exceeds maximum allowed bytes: " + ((long) payload.length() * 2) + " > " + config.getMaxPayloadBytes());
+            throw payloadTooLarge("Payload size exceeds maximum allowed bytes: " + ((long) payload.length() * 2) + " > " + config.getMaxPayloadBytes());
         }
         return read(new StringReader(payload), type);
     }
@@ -53,7 +53,7 @@ public class JDogoCoreMapper implements JDogoMapper {
     public <T> T decode(String payload, TypeReference<T> typeReference) {
         if (payload == null || payload.isBlank()) return null;
         if ((long) payload.length() * 2 > config.getMaxPayloadBytes()) {
-            throw new JDogoDeserializationException("Payload size exceeds maximum allowed bytes: " + ((long) payload.length() * 2) + " > " + config.getMaxPayloadBytes());
+            throw payloadTooLarge("Payload size exceeds maximum allowed bytes: " + ((long) payload.length() * 2) + " > " + config.getMaxPayloadBytes());
         }
         return read(new StringReader(payload), typeReference);
     }
@@ -232,5 +232,10 @@ public class JDogoCoreMapper implements JDogoMapper {
                 .preserveNullFields(config.isPreserveNullFields())
                 .build();
         return new JDogoCoreMapper(newConfig);
+    }
+
+    /** The payload limit's error: a deserialization error (spec 2.0 section 6.1) whose cause marks it as a limit. */
+    private static JDogoDeserializationException payloadTooLarge(String message) {
+        return new JDogoDeserializationException(message, new com.jdogo.core.doc.DocLimitException(message));
     }
 }
