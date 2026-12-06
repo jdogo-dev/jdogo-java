@@ -8,6 +8,7 @@ import com.jdogo.api.exception.JDogoException;
 import com.jdogo.api.exception.SecurityLimitExceededException;
 import com.jdogo.core.doc.DocBinder;
 import com.jdogo.core.doc.DocCodec;
+import com.jdogo.core.doc.DocLimitException;
 import com.jdogo.core.mapper.JDogoCoreMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -100,21 +101,55 @@ public final class JDogo {
      * {@link SecurityLimitExceededException}. Both are {@link JDogoException}s.
      */
     public static Object decode(String text) {
+        return decode(text, DecodeOptions.DEFAULT);
+    }
+
+    /**
+     * The limits of {@link #decode(String, DecodeOptions)}, each one a {@link SecurityLimitExceededException} when
+     * exceeded. Raise them for large trusted data.
+     *
+     * @param maxDepth      nested lists and objects (default 64)
+     * @param maxCollection items in one list, rows in one table (default 100,000)
+     * @param maxExpansion  characters copied by column constants, dictionaries, prefixes, suffixes and {@code ^}
+     *                      cells (default 50,000,000; spec 2.3.2 section 8)
+     */
+    public record DecodeOptions(int maxDepth, int maxCollection, long maxExpansion) {
+        /** The defaults every SDK uses. */
+        public static final DecodeOptions DEFAULT = new DecodeOptions(JDogoConfig.DEFAULT_MAX_DEPTH,
+                JDogoConfig.DEFAULT_MAX_COLLECTION_SIZE, JDogoConfig.DEFAULT_MAX_EXPANSION);
+
+        public DecodeOptions {
+            if (maxDepth < 1 || maxCollection < 0 || maxExpansion < 0) {
+                throw new IllegalArgumentException("limits must be positive: " + maxDepth + ", " + maxCollection + ", " + maxExpansion);
+            }
+        }
+
+        public DecodeOptions withMaxDepth(int n) { return new DecodeOptions(n, maxCollection, maxExpansion); }
+        public DecodeOptions withMaxCollection(int n) { return new DecodeOptions(maxDepth, n, maxExpansion); }
+        public DecodeOptions withMaxExpansion(long n) { return new DecodeOptions(maxDepth, maxCollection, n); }
+    }
+
+    /** {@link #decode(String)} with other limits: {@code JDogo.decode(text, DecodeOptions.DEFAULT.withMaxCollection(1_000_000))}. */
+    public static Object decode(String text, DecodeOptions options) {
+        DecodeOptions o = options == null ? DecodeOptions.DEFAULT : options;
+        JDogoMapper compact = o.equals(DecodeOptions.DEFAULT) ? COMPACT : JDogoCoreMapper.create(limits(JDogoConfig.builder(), o).build());
+        JDogoMapper typed = o.equals(DecodeOptions.DEFAULT) ? TYPED : JDogoCoreMapper.create(limits(JDogoConfig.builder().formatMode(FormatMode.TYPED), o).build());
         try {
-            if (isTyped(text)) return TYPED.decode(text, Object.class);
-            return COMPACT.decode(text, Object.class);
+            if (isTyped(text)) return typed.decode(text, Object.class);
+            return compact.decode(text, Object.class);
         } catch (SecurityLimitExceededException e) {
             throw e;
         } catch (JDogoException e) {
-            // The mapper wraps a depth or size limit in its generic error; report it as the limit it is.
-            for (Throwable t = e.getCause(); t != null; t = t.getCause()) {
-                String m = String.valueOf(t.getMessage());
-                if (m.startsWith("Maximum") || m.contains("exceeds")) throw new SecurityLimitExceededException(m, e);
-            }
+            // The mapper wraps a depth, size or expansion limit in its generic error; report it as the limit it is.
+            if (isLimit(e.getCause())) throw new SecurityLimitExceededException(e.getMessage(), e);
             throw e;
         } catch (RuntimeException e) {
             throw translate(e, true);
         }
+    }
+
+    private static JDogoConfig.Builder limits(JDogoConfig.Builder b, DecodeOptions o) {
+        return b.maxDepth(o.maxDepth()).maxCollectionSize(o.maxCollection()).maxExpansion(o.maxExpansion());
     }
 
     private static boolean isTyped(String text) {
@@ -168,9 +203,17 @@ public final class JDogo {
         return v != null ? v : "dev";
     }
 
+    /** Whether t, or one of its causes, is a safety limit of the reader (a typed check, not the message text). */
+    static boolean isLimit(Throwable t) {
+        for (; t != null; t = t.getCause()) {
+            if (t instanceof DocLimitException || t instanceof SecurityLimitExceededException) return true;
+        }
+        return false;
+    }
+
     private static JDogoException translate(RuntimeException e, boolean decoding) {
         String msg = String.valueOf(e.getMessage());
-        if (msg.startsWith("Maximum") || msg.contains("exceeds")) {
+        if (isLimit(e)) {
             return new SecurityLimitExceededException(msg, e);
         }
         return decoding ? new JDogoDeserializationException(msg, e)

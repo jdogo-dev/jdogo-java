@@ -164,6 +164,12 @@ public final class DocCodec {
         int timeUnit;
         long prev;
         Object prevVal;
+        /** Copy sizes (spec 2.3.2 rule 8.1): the text as written of the constant, each dictionary entry, the prefix
+         * plus suffix, and the cell that a '^' repeats. */
+        int constSize;
+        List<Integer> dictSizes;
+        int affixSize;
+        int prevSize;
         boolean rleRepeat = true;
         /** Key-preserving mode: write integral doubles (5.0) as plain integers (5). */
         boolean trimIntegral;
@@ -242,7 +248,7 @@ public final class DocCodec {
 
     private static void checkDepthRecursive(Object v, int d, int maxDepth) {
         if (d > maxDepth) {
-            throw new IllegalArgumentException("Maximum recursion depth exceeded: " + d + " > " + maxDepth);
+            throw new DocLimitException("Maximum recursion depth exceeded: " + d + " > " + maxDepth);
         }
         // Only containers are followed; primitive arrays hold no containers.
         if (v instanceof Map<?, ?> map) {
@@ -1024,6 +1030,7 @@ public final class DocCodec {
         for (Field f : fields) {
             f.prev = 0;
             f.prevVal = null;
+            f.prevSize = 0;
             if (f.sub != null) resetState(f.sub);
         }
     }
@@ -2360,6 +2367,16 @@ public final class DocCodec {
         Cursor(String s, int maxDepth, int maxCollection) {
             super(s, maxDepth, maxCollection);
         }
+
+        Cursor(String s, int maxDepth, int maxCollection, long maxExpansion) {
+            super(s, maxDepth, maxCollection, maxExpansion);
+        }
+    }
+
+    /** The length of s[start, end) without the spaces and tabs at its end (rule 8.1: text as written). */
+    private static int writtenSize(String s, int start, int end) {
+        while (end > start && (s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '\t')) end--;
+        return end - start;
     }
 
     /** Whitespace between tokens means nothing, as in JSON: spaces and tabs, and line breaks inside brackets. */
@@ -2396,12 +2413,17 @@ public final class DocCodec {
     }
 
     public static Object decode(String text, int maxDepth, int maxCollection) {
+        return decode(text, maxDepth, maxCollection, DocCursor.DEFAULT_MAX_EXPANSION);
+    }
+
+    /** Decode with the given limits; maxExpansion bounds the characters copied by constants, dictionaries, prefixes, suffixes and '^'. */
+    public static Object decode(String text, int maxDepth, int maxCollection, long maxExpansion) {
         if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1); // a byte-order mark is not part of the document
         int end = text.length();
         while (end > 0 && (text.charAt(end - 1) == '\n' || text.charAt(end - 1) == '\r')) end--;
         String s = end == text.length() ? text : text.substring(0, end);
         if (s.isBlank()) return null; // empty or whitespace only reads as nothing
-        Cursor c = new Cursor(s, maxDepth, maxCollection);
+        Cursor c = new Cursor(s, maxDepth, maxCollection, maxExpansion);
         if (!firstNonSpaceIsAt(s)) {
             Object v = parseValue(c, false, true);
             if (v == ABSENT) throw c.err("empty value");
@@ -2414,7 +2436,7 @@ public final class DocCodec {
             List<Object> rows = new ArrayList<>();
             while (!c.eof()) {
                 c.expect('\n');
-                if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                if (rows.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
                 List<Object> row = new ArrayList<>();
                 while (true) {
                     Object v = parseValue(c, false, false);
@@ -2440,7 +2462,7 @@ public final class DocCodec {
             List<Object> rows = new ArrayList<>();
             while (!c.eof()) {
                 c.expect('\n');
-                if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                if (rows.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
                 Map<String, Object> row = new LinkedHashMap<>();
                 for (int i = 0; i < dense.size(); i++) {
                     if (i > 0) c.expect(',');
@@ -2472,7 +2494,7 @@ public final class DocCodec {
             List<Object> rows = new ArrayList<>();
             while (!c.eof()) {
                 c.expect('\n');
-                if (rows.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                if (rows.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
                 c.started = false;
                 rows.add(parseFieldsToMap(c, fArray, schema, false));
             }
@@ -2488,7 +2510,7 @@ public final class DocCodec {
         Map<String, Object> out = new LinkedHashMap<>();
         while (!c.eof()) {
             c.expect('\n');
-            if (out.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+            if (out.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
             skipWs(c, false);
             String key = readRaw(c, false);
             c.started = true;
@@ -2587,8 +2609,13 @@ public final class DocCodec {
 
     /** One table row; lists inside it are held to maxCollection items, as DocCodec.decode holds them. */
     public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth, int maxCollection) {
+        return parseSingleRow(line, fields, schema, maxDepth, maxCollection, DocCursor.DEFAULT_MAX_EXPANSION);
+    }
+
+    /** One table row, with the expansion limit applied to this row alone (spec 2.3.2 rule 8.2, streaming readers). */
+    public static Map<String, Object> parseSingleRow(String line, List<Field> fields, SchemaRowMap.RowSchema schema, int maxDepth, int maxCollection, long maxExpansion) {
         String s = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
-        Cursor c = new Cursor(s, maxDepth, maxCollection);
+        Cursor c = new Cursor(s, maxDepth, maxCollection, maxExpansion);
         c.started = false;
         Map<String, Object> row = parseFieldsToMap(c, fields.toArray(new Field[fields.size()]), schema, false);
         if (!c.eof()) throw c.err("unexpected trailing data in row");
@@ -2605,6 +2632,7 @@ public final class DocCodec {
             Field f = fields[i];
             switch (f.kind) {
                 case CONST -> {
+                    c.copy(f.constSize);
                     values[i] = copy(f.constVal);
                     if (largeMask != null) largeMask.set(i); else presentMask |= (1L << i);
                 }
@@ -2652,7 +2680,7 @@ public final class DocCodec {
                         c.p++;
                     } else {
                         while (true) {
-                            if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                            if (list.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
                             if (f.wrapped) {
                                 if (atNullToken(c, true)) { c.p++; list.add(null); }
                                 else {
@@ -2754,8 +2782,12 @@ public final class DocCodec {
             }
             case '=' -> {
                 c.p++;
-                Object v = parseValue(c, false, false);
+                skipWs(c, false);
+                int st = c.p;
+                Object v = parseValueRaw(c, false);
                 if (v == ABSENT) throw c.err("empty constant");
+                f.constSize = writtenSize(c.s, st, c.p);
+                skipWs(c, false);
                 f.kind = CONST;
                 f.constVal = v;
             }
@@ -2763,8 +2795,11 @@ public final class DocCodec {
                 c.p++;
                 f.kind = DICT;
                 f.dict = new ArrayList<>();
+                f.dictSizes = new ArrayList<>();
                 while (true) {
+                    int st = c.p;
                     f.dict.add(readRaw(c, false));
+                    f.dictSizes.add(writtenSize(c.s, st, c.p));
                     if (!c.eof() && c.peek() == ';') { c.p++; continue; }
                     break;
                 }
@@ -2775,23 +2810,25 @@ public final class DocCodec {
                     if (mod == '^') {
                         c.p++;
                         f.kind = PREFIX;
+                        int st = c.p;
                         if (!c.eof() && c.peek() == '"') {
                             f.prefix = readQuoted(c);
                         } else {
-                            int st = c.p;
                             while (!c.eof() && "+,}\n\r;$".indexOf(c.peek()) < 0) c.p++;
                             f.prefix = c.s.substring(st, trimEnd(c.s, st, c.p));
                         }
+                        f.affixSize += writtenSize(c.s, st, c.p);
                     } else if (mod == '$') {
                         c.p++;
                         f.kind = PREFIX;
+                        int st = c.p;
                         if (!c.eof() && c.peek() == '"') {
                             f.suffix = readQuoted(c);
                         } else {
-                            int st = c.p;
                             while (!c.eof() && "+,}\n\r;^".indexOf(c.peek()) < 0) c.p++;
                             f.suffix = c.s.substring(st, trimEnd(c.s, st, c.p));
                         }
+                        f.affixSize += writtenSize(c.s, st, c.p);
                     } else if (mod == '+') {
                         c.p++;
                         if (!c.eof() && c.peek() == 't') {
@@ -2863,7 +2900,10 @@ public final class DocCodec {
     private static void parseFields(Cursor c, List<Field> fields, Map<String, Object> out, boolean inWrap) {
         for (Field f : fields) {
             switch (f.kind) {
-                case CONST -> out.put(f.name, copy(f.constVal));
+                case CONST -> {
+                    c.copy(f.constSize);
+                    out.put(f.name, copy(f.constVal));
+                }
                 case OBJ -> {
                     if (!f.wrapped) {
                         Map<String, Object> sub = new LinkedHashMap<>();
@@ -2896,7 +2936,7 @@ public final class DocCodec {
                         c.p++;
                     } else {
                         while (true) {
-                            if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                            if (list.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
                             if (f.wrapped) {
                                 if (atNullToken(c, true)) { c.p++; list.add(null); }
                                 else {
@@ -2956,6 +2996,7 @@ public final class DocCodec {
                 if (p == st) throw c.err("expected dictionary index");
                 c.p = p;
                 if (idx < 0 || idx >= f.dict.size()) throw c.err("dictionary index out of range");
+                c.copy(f.dictSizes.get(idx));
                 return f.dict.get(idx);
             }
             case DELTA -> {
@@ -2979,6 +3020,7 @@ public final class DocCodec {
                     c.p++;
                     return null;
                 }
+                c.copy(f.affixSize);
                 String pfx = f.prefix != null ? f.prefix : "";
                 String sfx = f.suffix != null ? f.suffix : "";
                 if (f.delta) {
@@ -2995,11 +3037,17 @@ public final class DocCodec {
                     while (q < c.s.length() && (c.s.charAt(q) == ' ' || c.s.charAt(q) == '\t')) q++;
                     if (q >= c.s.length() || (c.s.charAt(q) < 128 && STOP_NORMAL[c.s.charAt(q)])) {
                         c.p++;
+                        c.copy(f.prevSize);
                         return f.prevVal;
                     }
                 }
-                Object v = parseValue(c, inWrap);
-                if (v != ABSENT) f.prevVal = v;
+                int st = c.p;
+                Object v = parseValueRaw(c, inWrap);
+                if (v != ABSENT) {
+                    f.prevVal = v;
+                    f.prevSize = writtenSize(c.s, st, c.p);
+                    if (c.p < c.s.length() && c.s.charAt(c.p) <= ' ') skipWs(c, false);
+                }
                 return v;
             }
         }
@@ -3108,7 +3156,7 @@ public final class DocCodec {
                 c.p++;
             } else {
                 while (true) {
-                    if (list.size() >= c.maxCollection) throw new IllegalArgumentException("Maximum collection size exceeded: " + c.maxCollection);
+                    if (list.size() >= c.maxCollection) throw new DocLimitException("Maximum collection size exceeded: " + c.maxCollection);
                     Object v = parseValueRaw(c, inWrap); // whitespace before it is already skipped
                     if (v == ABSENT) throw c.err("empty array element");
                     list.add(v);

@@ -196,9 +196,9 @@ val users: List<User> = mapper.decodeList("@id,username,active\n1,alice,true\n2,
 | `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `schema`, `validate`, `benchmark`, `mcp` |
 | `jdogo-bom` | Keeps every JDogo module on the same version |
 
-## One format, six languages
+## One format, ten languages
 
-This library implements **JDogo spec 2.3.1** and is the reference the shared fixtures are generated from. It writes the same bytes as the other implementations, which is checked on every change by those fixtures and by cross-language fuzzing.
+This library implements **JDogo spec 2.3.2** and is the reference the shared fixtures are generated from. It writes the same bytes as the nine other JDogo SDKs, which is checked on every change by those fixtures and by cross-language fuzzing.
 
 | Language | Package |
 |---|---|
