@@ -354,17 +354,13 @@ public class McpProxy {
                     continue;
                 }
 
-                // Must parse as JSON object or array (scalars like "42" or "true" are left untouched)
-                JsonNode parsedJson;
-                try {
-                    parsedJson = MAPPER.readTree(originalText);
-                } catch (Exception e) {
+                // A JSON object or array (rule 3.1), the same value written as a Python literal (rule 3.7), or
+                // a few lines of text and then JSON to the end (rule 3.8). Anything else is left untouched.
+                Candidate cand = candidate(originalText);
+                if (cand == null) {
                     continue;
                 }
-
-                if (parsedJson == null || (!parsedJson.isObject() && !parsedJson.isArray())) {
-                    continue;
-                }
+                JsonNode parsedJson = cand.json();
 
                 // The values every JDogo reader can hold: integers exact, a decimal only when a double
                 // gives it back exactly, keys in their order. Anything else is not rewritten (rule 3.2).
@@ -395,8 +391,9 @@ public class McpProxy {
                     continue;
                 }
 
-                // 3. Count tokens of the exact text that would be sent: instruction, line break, JDogo
-                String replacement = JDogoAI.instructionFor(jdogo) + "\n" + jdogo;
+                // 3. Count tokens of the exact text that would be sent: any kept lines (rule 3.8), the
+                // instruction, a line break, JDogo
+                String replacement = cand.kept() + JDogoAI.instructionFor(jdogo) + "\n" + jdogo;
                 int jsonTokens = ModelTokenizer.countTokens(originalText, state.config().encoding());
                 int sentTokens = ModelTokenizer.countTokens(replacement, state.config().encoding());
 
@@ -417,7 +414,8 @@ public class McpProxy {
                     // _meta.jdogo = {"jsonTokens", "jdogoTokens", "instructionTokens", "savedTokens", "tokenizer"}
                     String meta = "{\"jsonTokens\":" + jsonTokens + ",\"jdogoTokens\":" + jdogoTokens
                             + ",\"instructionTokens\":" + instructionTokens + ",\"savedTokens\":" + savedTokens
-                            + ",\"tokenizer\":" + jsonString(state.config().encodingName()) + "}";
+                            + ",\"tokenizer\":" + jsonString(state.config().encodingName())
+                            + (cand.source() == null ? "" : ",\"source\":" + jsonString(cand.source())) + "}";
                     edits.add(new BlockEdit(i, replacement, meta));
                 }
             }
@@ -434,6 +432,55 @@ public class McpProxy {
         } catch (Throwable t) {
             System.err.println("McpProxy: error rewriting response: " + t.getMessage());
             return line;
+        }
+    }
+
+    /** At most this many lines of text before the JSON are kept (rule 3.8). */
+    static final int MAX_KEPT_LINES = 3;
+    /** ... and at most this many characters, line breaks included. */
+    static final int MAX_KEPT_CHARS = 1000;
+
+    /** What a block can be rewritten from: the JSON value, the text kept before it, and where it came from. */
+    record Candidate(JsonNode json, String kept, String source) {}
+
+    /**
+     * The JSON object or array a text block holds, or null: the text itself as JSON (rule 3.1); the text as a
+     * Python literal, read by {@link PythonLiteral} (rule 3.7, source "python"); or one to {@link #MAX_KEPT_LINES}
+     * lines of text, none starting with '[' or '{', then JSON that runs to the end of the text (rule 3.8, source
+     * "lines"). In every case nothing may follow the value.
+     */
+    static Candidate candidate(String text) {
+        JsonNode n = container(text);
+        if (n != null) return new Candidate(n, "", null);
+        String py = PythonLiteral.toJson(text);
+        if (py != null) {
+            n = container(py);
+            if (n != null) return new Candidate(n, "", "python");
+        }
+        int start = 0;
+        for (int k = 1; k <= MAX_KEPT_LINES; k++) {
+            int nl = text.indexOf('\n', start);
+            if (nl < 0) return null;
+            char first = start < text.length() ? text.charAt(start) : 0;
+            if (first == '[' || first == '{') return null; // a line that starts like JSON is not text to keep
+            start = nl + 1;
+            if (start > MAX_KEPT_CHARS) return null;
+            char next = start < text.length() ? text.charAt(start) : 0;
+            if (next == '[' || next == '{') {
+                n = container(text.substring(start));
+                if (n != null) return new Candidate(n, text.substring(0, start), "lines");
+            }
+        }
+        return null;
+    }
+
+    /** The text as a JSON object or array with no duplicate key and nothing after it, or null. */
+    private static JsonNode container(String text) {
+        try {
+            JsonNode n = MAPPER.readTree(text);
+            return n != null && (n.isObject() || n.isArray()) ? n : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 
