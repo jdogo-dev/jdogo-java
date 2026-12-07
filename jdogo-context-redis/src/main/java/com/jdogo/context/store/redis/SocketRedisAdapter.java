@@ -8,10 +8,18 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Lightweight, zero-dependency Redis RESP2 client adapter communicating over TCP sockets.
  * Supports transparent reconnection and auto-fallback.
+ *
+ * <p>The plain constructors send commands, data and the AUTH password unencrypted: use them only on a
+ * trusted network (localhost, a private pod network). Anywhere else, connect with TLS through
+ * {@link #tls(String, int, int, String)} or the constructor that takes an {@link SSLSocketFactory}.
+ * TLS connections check the server certificate and that it was issued for {@code host}.
  */
 public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter, AutoCloseable {
 
@@ -21,6 +29,7 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
     private final int port;
     private final int timeoutMs;
     private final String password;
+    private final SSLSocketFactory tlsFactory;
     private Socket socket;
     private BufferedInputStream in;
     private BufferedOutputStream out;
@@ -37,20 +46,54 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
      * @param password sent with AUTH on every (re)connection; null or empty for a server without a password
      */
     public SocketRedisAdapter(String host, int port, int timeoutMs, String password) {
+        this(host, port, timeoutMs, password, null);
+    }
+
+    /**
+     * @param password   sent with AUTH on every (re)connection; null or empty for a server without a password
+     * @param tlsFactory connects with TLS when not null, for example {@code SSLSocketFactory.getDefault()} or
+     *                   the factory of an {@code SSLContext} that trusts your Redis CA; null for plain TCP
+     */
+    public SocketRedisAdapter(String host, int port, int timeoutMs, String password, SSLSocketFactory tlsFactory) {
         this.host = host;
         this.port = port;
         this.timeoutMs = timeoutMs;
         this.password = password == null || password.isEmpty() ? null : password;
+        this.tlsFactory = tlsFactory;
         connect();
+    }
+
+    /** Connects with TLS, trusting the JVM's default CAs; the certificate must be issued for {@code host}. */
+    public static SocketRedisAdapter tls(String host, int port, int timeoutMs, String password) {
+        return new SocketRedisAdapter(host, port, timeoutMs, password, (SSLSocketFactory) SSLSocketFactory.getDefault());
+    }
+
+    /** Opens a TCP connection, then completes the TLS handshake (with hostname verification) when a factory is given. */
+    private static Socket open(String host, int port, int timeoutMs, SSLSocketFactory tlsFactory) throws IOException {
+        Socket plain = new Socket();
+        try {
+            plain.connect(new InetSocketAddress(host, port), timeoutMs);
+            plain.setSoTimeout(timeoutMs);
+            plain.setTcpNoDelay(true);
+            if (tlsFactory == null) {
+                return plain;
+            }
+            SSLSocket tls = (SSLSocket) tlsFactory.createSocket(plain, host, port, true);
+            SSLParameters params = tls.getSSLParameters();
+            params.setEndpointIdentificationAlgorithm("HTTPS");
+            tls.setSSLParameters(params);
+            tls.startHandshake();
+            return tls;
+        } catch (IOException | RuntimeException e) {
+            plain.close();
+            throw e;
+        }
     }
 
     private synchronized void connect() {
         closeQuietly();
         try {
-            socket = new Socket();
-            socket.connect(new InetSocketAddress(host, port), timeoutMs);
-            socket.setSoTimeout(timeoutMs);
-            socket.setTcpNoDelay(true);
+            socket = open(host, port, timeoutMs, tlsFactory);
             in = new BufferedInputStream(socket.getInputStream());
             out = new BufferedOutputStream(socket.getOutputStream());
             if (password != null) {
@@ -64,9 +107,12 @@ public class SocketRedisAdapter implements RedisContextStore.RedisClientAdapter,
     }
 
     public static boolean isAvailable(String host, int port, int timeoutMs) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(host, port), timeoutMs);
-            s.setSoTimeout(timeoutMs);
+        return isAvailable(host, port, timeoutMs, null);
+    }
+
+    /** As {@link #isAvailable(String, int, int)}, over TLS when {@code tlsFactory} is not null. */
+    public static boolean isAvailable(String host, int port, int timeoutMs, SSLSocketFactory tlsFactory) {
+        try (Socket s = open(host, port, timeoutMs, tlsFactory)) {
             OutputStream o = s.getOutputStream();
             InputStream i = s.getInputStream();
             o.write("*1\r\n$4\r\nPING\r\n".getBytes(StandardCharsets.UTF_8));
