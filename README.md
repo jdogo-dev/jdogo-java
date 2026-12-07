@@ -51,7 +51,7 @@ Import the BOM once, then add the modules you need without versions:
     <dependency>
       <groupId>dev.jdogo</groupId>
       <artifactId>jdogo-bom</artifactId>
-      <version>2.4.1</version>
+      <version>3.0.1</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -69,7 +69,7 @@ Import the BOM once, then add the modules you need without versions:
 Gradle:
 
 ```kotlin
-implementation(platform("dev.jdogo:jdogo-bom:2.4.1"))
+implementation(platform("dev.jdogo:jdogo-bom:3.0.1"))
 implementation("dev.jdogo:jdogo-core")
 ```
 
@@ -128,13 +128,13 @@ The stable core is the same five calls in every JDogo SDK:
 
 `JDogoMapper` adds configurable limits, generic types and streams. Everything else is marked: `@Beta` (may change in a minor release: the optimizer engine, compute, tokenizers, `JDogoAI.analyze`), `@Experimental` (context sync) or `@Internal` (codec internals such as `DocCodec`; may change in any release). Unmarked code in the documented packages is stable until the next major version.
 
-Upgrading from 2.x: see the [changelog](CHANGELOG.md#300---unreleased).
+Upgrading from 2.x: see the [changelog](CHANGELOG.md#300---2026-12-05).
 
 ### Agents and MCP
 
 ```bash
-java -jar jdogo-cli-2.4.1.jar mcp start                          # MCP server with eight tools, including exact compute
-java -jar jdogo-cli-2.4.1.jar mcp proxy -- <any MCP server command>   # shrink another server's large JSON results
+java -jar jdogo-cli-3.0.1.jar mcp start                          # MCP server with eight tools, including exact compute
+java -jar jdogo-cli-3.0.1.jar mcp proxy -- <any MCP server command>   # shrink another server's large JSON results
 ```
 
 `mcp proxy` sits in front of any stdio MCP server and rewrites only the model-facing text of large JSON results into JDogo, when that is cheaper with the instruction included. Everything else passes through byte for byte.
