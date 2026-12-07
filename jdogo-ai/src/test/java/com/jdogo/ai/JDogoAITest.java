@@ -225,16 +225,17 @@ public class JDogoAITest {
         assertFalse(plain.contains("^") || plain.contains("$") || plain.contains("~") || plain.contains("col=V"), plain);
         String rich = JDogoAI.instructionFor("@sku,warehouse=WH-EAST,email$@acme.io,code^SKU-\nA,b,1\nB,~,2");
         // Concrete notes name each column: live traces showed models puzzling over the abstract 'col$S' line.
-        assertEquals("Data is a CSV table of 2 rows: the first line (after '@') names the columns, then one row per line."
+        assertEquals("Data is a CSV table of all 2 rows (the complete result; nothing was left out): the first line (after '@') names the columns, then one row per line."
                 + " 'col=V' means every row has value V; that column is not repeated in the rows."
                 + " In column email (header 'email$@acme.io'), every value ends with '@acme.io'; the rows leave that part out."
                 + " In column code (header 'code^SKU-'), every value starts with 'SKU-'; the rows leave that part out. '~' is null.", rich);
         String nested = JDogoAI.instructionFor("@order_id,customer{id,city},items[]{sku,qty}\nO1,C1,Paris,[S1,1;S2,2]");
-        assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: order_id, id, city, items."
+        assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: order_id, customer.id, customer.city, items."
                 + " items is a list in [ ] with one entry per ';'; each entry is sku,qty.", nested);
         assertEquals("Data is a table of 1 row, one per line after the '@' header line. Each row's cells, in order: id, meta, tags."
-                + " meta is written as (a,b), left empty when missing. In column p (header 'p^\"x,y\"'), every value starts with 'x,y'; the rows leave that part out."
-                + " tags is a list in [ ] with one entry per ';'; each entry is (t,p) or ~.",
+                + " meta is written as (a,b), left empty when missing."
+                + " tags is a list in [ ] with one entry per ';'; each entry is (t,p) or ~."
+                + " In column tags.p (header 'p^\"x,y\"'), every value starts with 'x,y'; the rows leave that part out.",
                 JDogoAI.instructionFor("@id,meta?{a,b},tags[]?{t,p^\"x,y\"}\n1,(2,3),[(u,v)]"));
         // A header it cannot parse falls back to the generic line instead of failing.
         assertEquals(JDogoAI.JDOGO_INSTRUCTION_CONCISE, JDogoAI.instructionFor("@a{b\n1"));
@@ -262,7 +263,7 @@ public class JDogoAITest {
         OptimizationResult res = JDogoAI.analyze(rows, OptimizationOptions.builder().model("openai/gpt-4o-mini").build());
         assertTrue(res.rawPayload().startsWith("@:event_id,type\nEVT-900000,click user=user_0 device=100\n"), res.rawPayload().substring(0, 60));
         String prompt = res.formatPrompt("How many?");
-        assertTrue(prompt.startsWith("Data has 50 rows, one per line after the '@:' header line. Each row starts with event_id, type (comma-separated)"), prompt.substring(0, 120));
+        assertTrue(prompt.startsWith("Data has all 50 rows (the complete result; nothing was left out), one per line after the '@:' header line. Each row starts with event_id, type (comma-separated)"), prompt.substring(0, 120));
         assertFalse(prompt.contains("'~' is null"), prompt.substring(0, 200));
         assertEquals(rows, com.jdogo.core.doc.DocCodec.decode(res.rawPayload()));
     }
@@ -284,7 +285,7 @@ public class JDogoAITest {
         OptimizationResult res = JDogoAI.analyze(people, OptimizationOptions.builder()
                 .model("openai/gpt-4o-mini").question(q).build());
         assertEquals(aware, res.rawPayload());
-        assertTrue(res.formatPrompt(q).startsWith("Data is a CSV table of 30 rows:"), res.formatPrompt(q));
+        assertTrue(res.formatPrompt(q).startsWith("Data is a CSV table of all 30 rows (the complete result; nothing was left out):"), res.formatPrompt(q));
         assertTrue(res.formatPrompt(q).endsWith("\n\nQuestion: " + q));
     }
 

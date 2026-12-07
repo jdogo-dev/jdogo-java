@@ -414,19 +414,30 @@ public final class DocCodec {
         return encodeLegibleKeys(v, question, true);
     }
 
-    private static String encodeLegibleKeys(Object v, String question, boolean denseSparse) {
+    /**
+     * Readable JDogo with every value written in full: like encodeLegibleKeys, but no column has a prefix or
+     * suffix taken out (a header such as to^svc- with rows reading "search"). Live agent runs showed models
+     * dropping such prefixes even when the instruction explains them; the MCP proxy writes this form (spec 2.4
+     * rule 3.3). Keys once per table and constant columns stay.
+     */
+    public static String encodeLegibleVerbatim(Object v) {
         checkDepth(v);
-        return withJavaDoubles(() -> encodeLegibleKeysBody(v, question, denseSparse));
+        return withJavaDoubles(() -> encodeLegibleKeysBody(v, null, false, false));
     }
 
-    private static String encodeLegibleKeysBody(Object v, String question, boolean denseSparse) {
+    private static String encodeLegibleKeys(Object v, String question, boolean denseSparse) {
+        checkDepth(v);
+        return withJavaDoubles(() -> encodeLegibleKeysBody(v, question, denseSparse, true));
+    }
+
+    private static String encodeLegibleKeysBody(Object v, String question, boolean denseSparse, boolean affixes) {
         // Try nested headers (col{a,b}, col[]{a,b}) first: for rows that contain objects or lists of
         // objects they remove the repeated inner key names. Keep them only when they are shorter.
-        Opts nested = new Opts(true, true, false, false, false, true, true);
+        Opts nested = new Opts(true, true, false, false, false, affixes, true);
         nested.question = question;
         String res = encodeWith(v, nested);
         if (res == null || nested.sawNested) {
-            Opts flatOpts = new Opts(false, true, false, false, false, true, true);
+            Opts flatOpts = new Opts(false, true, false, false, false, affixes, true);
             flatOpts.question = question;
             String flat = encodeWith(v, flatOpts);
             if (flat != null && (res == null || flat.length() <= res.length())) res = flat;

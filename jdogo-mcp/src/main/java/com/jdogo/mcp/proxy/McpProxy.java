@@ -43,6 +43,8 @@ public class McpProxy {
 
     /** Default limits: a message above this many bytes is forwarded as it arrives, never parsed. */
     public static final int DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+    /** Smaller results (schemas, a few rows) save few tokens, and models read them best as they came (agent benchmark, run 4). */
+    public static final int DEFAULT_MIN_CHARS = 2000;
     /** A text block above this many characters is never rewritten. */
     public static final int DEFAULT_MAX_BLOCK_CHARS = 1_000_000;
     /** Most tools/call requests waiting for a response; the oldest is dropped beyond this. */
@@ -111,13 +113,43 @@ public class McpProxy {
             int maxFrameBytes,
             int maxBlockChars,
             int maxPendingCalls,
-            long pendingTtlMillis
+            long pendingTtlMillis,
+            boolean compact,
+            boolean sessionNote,
+            boolean endMark,
+            int maxResultChars
     ) {
         public ProxyConfig {
+            if (maxResultChars < 0) throw new IllegalArgumentException("maxResultChars must not be negative");
             if (maxFrameBytes <= 0) throw new IllegalArgumentException("maxFrameBytes must be positive");
             if (maxBlockChars <= 0) throw new IllegalArgumentException("maxBlockChars must be positive");
             if (maxPendingCalls <= 0) throw new IllegalArgumentException("maxPendingCalls must be positive");
             if (pendingTtlMillis <= 0) throw new IllegalArgumentException("pendingTtlMillis must be positive");
+        }
+
+        /** No limit on the text of a result (rule 3.12): the default. */
+        public ProxyConfig(int minChars, Set<String> exclude, EncodingType encoding, String encodingName,
+                           boolean report, boolean dryRun, List<String> serverCommand, int maxFrameBytes,
+                           int maxBlockChars, int maxPendingCalls, long pendingTtlMillis, boolean compact,
+                           boolean sessionNote, boolean endMark) {
+            this(minChars, exclude, encoding, encodingName, report, dryRun, serverCommand, maxFrameBytes, maxBlockChars,
+                    maxPendingCalls, pendingTtlMillis, compact, sessionNote, endMark, 0);
+        }
+
+        /** The session note on (rule 5.1) and no end mark (rule 3.11): the defaults. */
+        public ProxyConfig(int minChars, Set<String> exclude, EncodingType encoding, String encodingName,
+                           boolean report, boolean dryRun, List<String> serverCommand, int maxFrameBytes,
+                           int maxBlockChars, int maxPendingCalls, long pendingTtlMillis, boolean compact) {
+            this(minChars, exclude, encoding, encodingName, report, dryRun, serverCommand, maxFrameBytes, maxBlockChars,
+                    maxPendingCalls, pendingTtlMillis, compact, true, false);
+        }
+
+        /** Readable output (the default, rule 3.3): every value written in full, the form models read best. */
+        public ProxyConfig(int minChars, Set<String> exclude, EncodingType encoding, String encodingName,
+                           boolean report, boolean dryRun, List<String> serverCommand, int maxFrameBytes,
+                           int maxBlockChars, int maxPendingCalls, long pendingTtlMillis) {
+            this(minChars, exclude, encoding, encodingName, report, dryRun, serverCommand, maxFrameBytes, maxBlockChars,
+                    maxPendingCalls, pendingTtlMillis, false);
         }
 
         /** The configuration with the default limits. */
@@ -128,7 +160,7 @@ public class McpProxy {
         }
 
         public static ProxyConfig defaults(List<String> serverCommand) {
-            return new ProxyConfig(400, Collections.emptySet(), EncodingType.O200K_BASE, "o200k_base", false, false, serverCommand);
+            return new ProxyConfig(DEFAULT_MIN_CHARS, Collections.emptySet(), EncodingType.O200K_BASE, "o200k_base", false, false, serverCommand);
         }
     }
 
@@ -184,6 +216,17 @@ public class McpProxy {
             return info;
         }
 
+        /** The ids of initialize requests waiting for their response (rule 5.1); a session has one, so at most 8 are held. */
+        private final Set<IdKey> initIds = new java.util.HashSet<>();
+
+        public synchronized void addInit(IdKey id) {
+            if (initIds.size() < 8) initIds.add(id);
+        }
+
+        public synchronized boolean takeInit(IdKey id) {
+            return initIds.remove(id);
+        }
+
         /** A request the client cancelled: its response, if any, is forwarded unchanged. */
         public synchronized void cancelPending(IdKey id) {
             if (pendingCalls.remove(id) != null) cancelledCalls++;
@@ -236,7 +279,7 @@ public class McpProxy {
     public static void trackClientLine(ProxyState state, String line) {
         if (state == null || line == null || line.isEmpty()) return;
         boolean call = line.contains("\"tools/call\"");
-        if (!call && !line.contains("\"notifications/cancelled\"")) return;
+        if (!call && !line.contains("\"notifications/cancelled\"") && !line.contains("\"initialize\"")) return;
 
         try {
             JsonNode node = MAPPER.readTree(line);
@@ -245,6 +288,11 @@ public class McpProxy {
             if ("notifications/cancelled".equals(method)) {
                 IdKey cancelled = IdKey.fromNode(node.path("params").get("requestId"));
                 if (cancelled != null) state.cancelPending(cancelled);
+                return;
+            }
+            if ("initialize".equals(method)) {
+                IdKey init = IdKey.fromNode(node.get("id"));
+                if (init != null) state.addInit(init);
                 return;
             }
             if (!"tools/call".equals(method)) return;
@@ -290,6 +338,17 @@ public class McpProxy {
             JsonNode idNode = root.get("id");
             IdKey idKey = IdKey.fromNode(idNode);
             if (idKey == null) return line;
+
+            if (state.takeInit(idKey)) {
+                // Rule 5.1: the response to initialize gains the session note
+                if (!state.config().sessionNote() || state.config().dryRun()) return line;
+                JsonNode result = root.get("result");
+                if (result == null || !result.isObject()) return line;
+                JsonNode old = result.get("instructions");
+                if (old != null && !old.isTextual()) return line;
+                String noted = Splice.note(line, old == null ? SESSION_NOTE : old.asText() + "\n\n" + SESSION_NOTE, old != null, result.isEmpty());
+                return noted != null ? noted : line;
+            }
 
             // Only responses matching an active tools/call request ID qualify
             ToolCallInfo callInfo = state.takePending(idKey);
@@ -356,7 +415,7 @@ public class McpProxy {
 
                 // A JSON object or array (rule 3.1), the same value written as a Python literal (rule 3.7), or
                 // a few lines of text and then JSON to the end (rule 3.8). Anything else is left untouched.
-                Candidate cand = candidate(originalText);
+                Candidate cand = candidateOrPart(originalText);
                 if (cand == null) {
                     continue;
                 }
@@ -369,10 +428,11 @@ public class McpProxy {
                     continue;
                 }
 
-                // 1. Encode with DocCodec.encode(value)
+                // 1. Encode: readable by default, every value written in full, no prefix or suffix taken out (rule 3.3); compact on request,
+                // smaller but with prefixes, differences and dictionaries a model has to undo
                 String jdogo;
                 try {
-                    jdogo = DocCodec.encode(value);
+                    jdogo = state.config().compact() ? DocCodec.encode(value) : DocCodec.encodeLegibleVerbatim(value);
                 } catch (Exception e) {
                     continue;
                 }
@@ -393,7 +453,30 @@ public class McpProxy {
 
                 // 3. Count tokens of the exact text that would be sent: any kept lines (rule 3.8), the
                 // instruction, a line break, JDogo
-                String replacement = cand.kept() + JDogoAI.instructionFor(jdogo) + "\n" + jdogo;
+                String instruction = JDogoAI.instructionFor(jdogo);
+                if ("part".equals(cand.source())) {
+                    // Rule 3.10: the table is a part, and the instruction must not call it complete
+                    instruction = partInstruction(instruction, cand.json().size());
+                    if (instruction == null) {
+                        continue;
+                    }
+                }
+                // Rule 3.11: a table of two or more rows can end with a line that says so
+                String end = state.config().endMark() ? endMark(instruction, cand) : "";
+                String replacement = cand.kept() + instruction + "\n" + jdogo + end + (cand.tail().isEmpty() ? "" : "\n" + cand.tail());
+                // Rule 3.12: a table longer than the limit is cut to its first rows, and the instruction says which rows are missing
+                int cutTo = 0;
+                int allRows = 0;
+                int limit = state.config().maxResultChars();
+                if (limit > 0 && replacement.length() > limit && value instanceof List<?> rows) {
+                    Cut c = cutToFit(state.config(), cand, rows, originalText);
+                    if (c != null) {
+                        replacement = c.text();
+                        jdogo = c.jdogo();
+                        cutTo = c.rows();
+                        allRows = rows.size();
+                    }
+                }
                 int jsonTokens = ModelTokenizer.countTokens(originalText, state.config().encoding());
                 int sentTokens = ModelTokenizer.countTokens(replacement, state.config().encoding());
 
@@ -415,8 +498,9 @@ public class McpProxy {
                     String meta = "{\"jsonTokens\":" + jsonTokens + ",\"jdogoTokens\":" + jdogoTokens
                             + ",\"instructionTokens\":" + instructionTokens + ",\"savedTokens\":" + savedTokens
                             + ",\"tokenizer\":" + jsonString(state.config().encodingName())
-                            + (cand.source() == null ? "" : ",\"source\":" + jsonString(cand.source())) + "}";
-                    edits.add(new BlockEdit(i, replacement, meta));
+                            + (cand.source() == null ? "" : ",\"source\":" + jsonString(cand.source()))
+                            + (cutTo == 0 ? "" : ",\"rows\":" + allRows + ",\"sentRows\":" + cutTo) + "}";
+                    edits.add(new BlockEdit(i, replacement, meta, originalText));
                 }
             }
 
@@ -424,7 +508,27 @@ public class McpProxy {
             // response is kept as it came (number spelling, escapes, spacing, key order). A response that
             // cannot be spliced safely is forwarded unchanged.
             if (rewrittenAny && !edits.isEmpty()) {
-                String spliced = Splice.apply(line, edits);
+                // Rule 3.9: a server may send a block's text again as a string member of result.structuredContent
+                // (the filesystem server: {"content": text}), and some clients show the model that copy only.
+                // Such a member gets the block's new text; any other structuredContent is kept as it is.
+                List<CopyEdit> copies = new ArrayList<>();
+                JsonNode structured = resultNode.get("structuredContent");
+                if (structured != null && structured.isObject()) {
+                    int index = 0;
+                    for (JsonNode v : structured) {
+                        if (v.isTextual()) {
+                            String t = v.asText();
+                            for (BlockEdit e : edits) {
+                                if (e.original().equals(t)) {
+                                    copies.add(new CopyEdit(index, e.text()));
+                                    break;
+                                }
+                            }
+                        }
+                        index++;
+                    }
+                }
+                String spliced = Splice.apply(line, edits, copies);
                 return spliced != null ? spliced : line;
             }
             return line;
@@ -441,7 +545,215 @@ public class McpProxy {
     static final int MAX_KEPT_CHARS = 1000;
 
     /** What a block can be rewritten from: the JSON value, the text kept before it, and where it came from. */
-    record Candidate(JsonNode json, String kept, String source) {}
+    record Candidate(JsonNode json, String kept, String source, String tail) {
+        Candidate(JsonNode json, String kept, String source) {
+            this(json, kept, source, "");
+        }
+    }
+
+    /** Rule 3.10: at most this many places in the text are tried as the first whole row of a part of an array. */
+    static final int MAX_PART_STARTS = 64;
+
+    /** ...and the cut text kept before the rows, and after them, is at most this long: a cut row can be as long as a row. */
+    static final int MAX_PART_KEPT_CHARS = 4000;
+
+    /**
+     * Rule 5.1: what a client is told once, when the session opens. Without it, models asked for a file and, given a
+     * table, read the file again (the agent benchmark: Codex up to three times in a row, each time the same table).
+     */
+    public static final String SESSION_NOTE = "Results of this server's tools may arrive as JDogo: the same data as the JSON, written as a compact table. "
+            + "Such a result begins with a sentence that explains how to read it. It holds every value of the original, so calling the tool "
+            + "again returns the same data: read the table, do not fetch it again. When that sentence says the rows are one part of a larger "
+            + "result, the rows before or after them are in the other parts. A result is several times shorter than the same data as JSON, "
+            + "so a file that looks large by its size or its first lines often fits in one result: ask for the whole result first, and for "
+            + "parts only when the whole is refused.";
+
+    /**
+     * Rule 3.11: the line after the last row of a table, or "" when the instruction does not count the rows (fewer
+     * than two rows, or a value that is not an array of rows). A model that cannot count 200 lines by eye sees where
+     * they end.
+     */
+    static String endMark(String instruction, Candidate cand) {
+        if (!cand.json().isArray()) return "";
+        int n = cand.json().size();
+        if ("part".equals(cand.source())) {
+            return instruction.contains(n + " rows (one part of a larger result; the rows before or after it are not in this table)")
+                    ? "\n(end of this part: " + n + " rows)" : "";
+        }
+        return instruction.contains("all " + n + " rows (the complete result; nothing was left out)") ? "\n(end of the table: " + n + " rows)" : "";
+    }
+
+    /** The instruction for a part of an array: the count text changed, or null when it is not there exactly once. */
+    static String partInstruction(String instruction, int rows) {
+        String all = "all " + rows + " rows (the complete result; nothing was left out)";
+        int i = instruction.indexOf(all);
+        if (i < 0 || instruction.indexOf(all, i + 1) >= 0) return null;
+        return instruction.substring(0, i) + rows + " rows (one part of a larger result; the rows before or after it are not in this table)"
+                + instruction.substring(i + all.length());
+    }
+
+    /** The first rows of a table that was longer than the limit (rule 3.12): the text to send, its JDogo, and how many rows it holds. */
+    record Cut(String text, String jdogo, int rows) {
+    }
+
+    /**
+     * Rule 3.12: the first rows of a table that is longer than maxResultChars, as many as fit, with an instruction
+     * that says how many rows there are and which are missing. A client that refuses a long result shows the model
+     * an error and none of the data (Claude Code, above about 50,000 characters); the model then asks for parts without
+     * knowing how large a part may be. Null when fewer than two rows fit: the result then goes out whole.
+     */
+    static Cut cutToFit(ProxyConfig config, Candidate cand, List<?> rows, String original) {
+        int n = rows.size();
+        int lo = 2, hi = n - 1;
+        Cut best = null;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            Cut b = cutAt(config, cand, rows, original, mid);
+            if (b != null && b.text().length() <= config.maxResultChars()) {
+                best = b;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return best;
+    }
+
+    private static Cut cutAt(ProxyConfig config, Candidate cand, List<?> rows, String original, int k) {
+        List<Object> first = new ArrayList<>(rows.subList(0, k));
+        String j;
+        try {
+            j = config.compact() ? DocCodec.encode(first) : DocCodec.encodeLegibleVerbatim(first);
+            if (j == null || j.isEmpty() || !sameValue(first, DocCodec.decode(j))) return null;
+        } catch (Exception e) {
+            return null;
+        }
+        String ins = JDogoAI.instructionFor(j);
+        String all = "all " + k + " rows (the complete result; nothing was left out)";
+        int i = ins.indexOf(all);
+        if (i < 0 || ins.indexOf(all, i + 1) >= 0) return null;
+        int n = rows.size();
+        String said = "part".equals(cand.source())
+                ? "the first " + k + " of " + n + " rows of one part of a larger result (cut to fit a size limit; the other rows of this part, "
+                        + "and the rows before or after it, are not in this table)"
+                : "the first " + k + " of " + n + " rows (the result was cut to fit a size limit; rows " + (k + 1) + " to " + n
+                        + " are not in this table: ask the tool for a smaller part to read them"
+                        + (cand.source() == null ? lineNote(original, k) : "") + ")";
+        return new Cut(cand.kept() + ins.substring(0, i) + said + ins.substring(i + all.length()) + "\n" + j, j, k);
+    }
+
+    /**
+     * Where the first k rows end in the original text, for a model that asks the server for parts by line: "; in
+     * the original text of T lines, these rows are lines 1 to L". Empty when the text is not an array of objects
+     * written over several lines each.
+     */
+    static String lineNote(String t, int k) {
+        int i = 0;
+        while (i < t.length() && isWs(t.charAt(i))) i++;
+        if (i >= t.length() || t.charAt(i) != '[') return "";
+        i++;
+        for (int r = 0; r < k; r++) {
+            while (i < t.length() && (isWs(t.charAt(i)) || t.charAt(i) == ',')) i++;
+            if (i >= t.length() || t.charAt(i) != '{') return "";
+            i = objectEnd(t, i);
+            if (i < 0) return "";
+        }
+        int end = t.length();
+        while (end > 0 && isWs(t.charAt(end - 1))) end--;
+        int last = lineOf(t, i);
+        if (last < 2 * k) return "";
+        return "; in the original text of " + lineOf(t, end) + " lines, these rows are lines 1 to " + last;
+    }
+
+    private static int lineOf(String t, int end) {
+        int c = 1;
+        for (int j = 0; j < end; j++) if (t.charAt(j) == '\n') c++;
+        return c;
+    }
+
+    private static boolean isWs(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
+    /** The index after the object that starts at i (strings and nesting followed, nothing else checked), or -1 when it does not end. */
+    private static int objectEnd(String t, int i) {
+        int depth = 0;
+        for (int j = i; j < t.length(); j++) {
+            char c = t.charAt(j);
+            if (c == '"') {
+                for (j++; j < t.length() && t.charAt(j) != '"'; j++) if (t.charAt(j) == '\\') j++;
+                if (j >= t.length()) return -1;
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                if (--depth == 0) return j + 1;
+                if (depth < 0) return -1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Rule 3.10: a part of a JSON array of objects, as a server gives it when it cuts its output by lines or
+     * characters (the filesystem server's head and tail, the fetch server's pages). Whole rows are found between
+     * an incomplete start and an incomplete end; both stay as they came (kept and tail, each at most
+     * {@link #MAX_PART_KEPT_CHARS}).
+     */
+    static Candidate part(String text) {
+        int tried = 0;
+        char prev = 0; // the last character before j that is not white space
+        for (int j = 0; j < text.length() && j <= MAX_PART_KEPT_CHARS && tried < MAX_PART_STARTS; j++) {
+            char c = text.charAt(j);
+            if (isWs(c)) continue;
+            if (c == '{' && (prev == 0 || prev == ',' || prev == '[')) {
+                tried++;
+                ArrayNode rows = MAPPER.createArrayNode();
+                int at = j;
+                int last = j;
+                for (;;) {
+                    int end = objectEnd(text, at);
+                    if (end < 0) break;
+                    JsonNode v = container(text.substring(at, end));
+                    if (v == null || !v.isObject()) break;
+                    rows.add(v);
+                    last = end;
+                    int k = end;
+                    while (k < text.length() && isWs(text.charAt(k))) k++;
+                    if (k >= text.length() || text.charAt(k) != ',') break;
+                    k++;
+                    while (k < text.length() && isWs(text.charAt(k))) k++;
+                    if (k >= text.length() || text.charAt(k) != '{') break;
+                    at = k;
+                }
+                int close = last;
+                while (close < text.length() && isWs(text.charAt(close))) close++;
+                if (prev == '[' && close < text.length() && text.charAt(close) == ']') {
+                    // The array that opens before this row closes after the last one: it is whole, not a part.
+                    // It is a list inside a cut row, or the whole value with text after it (rule 3.1). The
+                    // search goes on after it.
+                    j = close;
+                    prev = ']';
+                    continue;
+                }
+                int endOfText = text.length();
+                while (endOfText > 0 && isWs(text.charAt(endOfText - 1))) endOfText--;
+                // An array that opens before this row and closes at the end of the text, with a row in it that
+                // is not rewritable (a duplicate key), is whole too: the block stays as it came.
+                if (prev == '[' && endOfText > 0 && text.charAt(endOfText - 1) == ']') return null;
+                if (rows.size() >= 2 && text.length() - last <= MAX_PART_KEPT_CHARS) {
+                    return new Candidate(rows, text.substring(0, j), "part", text.substring(last));
+                }
+            }
+            prev = c;
+        }
+        return null;
+    }
+
+    /** {@link #candidate}, then a part of an array (rule 3.10) when the text is none of those. */
+    static Candidate candidateOrPart(String text) {
+        Candidate c = candidate(text);
+        return c != null ? c : part(text);
+    }
 
     /**
      * The JSON object or array a text block holds, or null: the text itself as JSON (rule 3.1); the text as a
@@ -530,6 +842,12 @@ public class McpProxy {
             if (new BigDecimal(com.jdogo.core.doc.DocEscaper.jsNumber(d)).compareTo(bd) != 0) {
                 throw new IllegalArgumentException("not a double");
             }
+            // A whole number written as a decimal (50.0, 1e3, -0.0) is that integer, as the TypeScript proxy holds
+            // it, so both write the same readable text (rule 3.2: 50.0 is 50, -0.0 is 0)
+            if (d == Math.rint(d)) {
+                BigInteger b = new BigDecimal(d).toBigIntegerExact();
+                return b.bitLength() <= 63 ? (Object) b.longValue() : b;
+            }
             return d;
         }
         if (n.isTextual()) return n.textValue();
@@ -562,7 +880,10 @@ public class McpProxy {
     }
 
     /** One rewritten block: its index in result.content, the new text, and the _meta.jdogo object. */
-    record BlockEdit(int index, String text, String metaJdogo) {}
+    record BlockEdit(int index, String text, String metaJdogo, String original) {}
+
+    /** A member of result.structuredContent that repeats a rewritten block's text (rule 3.9): its position and the new text. */
+    record CopyEdit(int index, String text) {}
 
     /**
      * A JSON string as ECMAScript's JSON.stringify writes it: quotes, backslash and the short escapes
@@ -602,9 +923,30 @@ public class McpProxy {
 
         private Splice(String s) { this.s = s; }
 
-        static String apply(String line, List<BlockEdit> edits) {
+        static String apply(String line, List<BlockEdit> edits, List<CopyEdit> copies) {
             try {
-                return new Splice(line).run(edits);
+                return new Splice(line).run(edits, copies);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        /**
+         * Rule 5.1: the response to initialize with result.instructions set to text, every other byte kept. The
+         * value is replaced when the member exists; otherwise the member is added as the last one of result.
+         * Null when the text does not have that shape.
+         */
+        static String note(String line, String text, boolean exists, boolean emptyResult) {
+            try {
+                Splice sp = new Splice(line);
+                Member result = sp.member(sp.ws(0), "result");
+                Member old = find(sp.members(result.start()), "instructions");
+                if (exists) {
+                    return old == null ? null : line.substring(0, old.start()) + jsonString(text) + line.substring(old.end());
+                }
+                if (old != null) return null;
+                int close = result.end() - 1;
+                return line.substring(0, close) + (emptyResult ? "" : ",") + "\"instructions\":" + jsonString(text) + line.substring(close);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -613,7 +955,7 @@ public class McpProxy {
         /** A member of an object: decoded key, value start and end (exclusive). */
         private record Member(String key, int start, int end) {}
 
-        private String run(List<BlockEdit> edits) {
+        private String run(List<BlockEdit> edits, List<CopyEdit> copies) {
             int root = ws(0);
             Member result = member(root, "result");
             Member content = member(result.start(), "content");
@@ -635,6 +977,14 @@ public class McpProxy {
                 } else {
                     int close = el[1] - 1;
                     ops.add(new Object[] {close, close, ",\"_meta\":{\"jdogo\":" + e.metaJdogo() + "}"});
+                }
+            }
+            if (!copies.isEmpty()) {
+                List<Member> sm = members(member(result.start(), "structuredContent").start());
+                for (CopyEdit c : copies) {
+                    Member m = sm.get(c.index());
+                    if (s.charAt(m.start()) != '"') throw new IllegalStateException("not a string");
+                    ops.add(new Object[] {m.start(), m.end(), jsonString(c.text())});
                 }
             }
             ops.sort((a, b) -> Integer.compare((int) b[0], (int) a[0]));
@@ -848,6 +1198,7 @@ public class McpProxy {
 
     private static final byte[] TOOLS_CALL = "tools/call".getBytes(StandardCharsets.UTF_8);
     private static final byte[] CANCELLED = "notifications/cancelled".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] INITIALIZE = "initialize".getBytes(StandardCharsets.UTF_8);
 
     /**
      * One server-to-client message, as bytes: the original bytes unless a tools/call result was
@@ -867,7 +1218,7 @@ public class McpProxy {
 
     /** Notes a client-to-server message; the message itself is always forwarded as received. */
     public static void trackClientMessage(ProxyState state, byte[] message) {
-        if (!contains(message, TOOLS_CALL) && !contains(message, CANCELLED)) return;
+        if (!contains(message, TOOLS_CALL) && !contains(message, CANCELLED) && !contains(message, INITIALIZE)) return;
         String text = strictUtf8(message, message.length - terminatorLength(message));
         if (text != null) trackClientLine(state, text);
     }
@@ -1004,12 +1355,16 @@ public class McpProxy {
      * Parses CLI arguments for "mcp proxy [options] -- <server command...>".
      */
     public static ProxyConfig parseArgs(String[] args, PrintStream err) {
-        int minChars = 400;
+        int minChars = DEFAULT_MIN_CHARS;
         Set<String> exclude = new HashSet<>();
         EncodingType encoding = EncodingType.O200K_BASE;
         String encodingName = "o200k_base";
         boolean report = false;
         boolean dryRun = false;
+        boolean sessionNote = true;
+        boolean endMark = false;
+        int maxResultChars = 0;
+        boolean compact = false;
         int maxFrameBytes = DEFAULT_MAX_FRAME_BYTES;
         int maxBlockChars = DEFAULT_MAX_BLOCK_CHARS;
         int maxPending = DEFAULT_MAX_PENDING_CALLS;
@@ -1119,10 +1474,31 @@ public class McpProxy {
                         return null;
                     }
                 }
+            } else if (("--mode".equals(arg) && i + 1 < separatorIdx) || arg.startsWith("--mode=")) {
+                String m = arg.startsWith("--mode=") ? arg.substring("--mode=".length()) : args[++i];
+                if ("compact".equals(m)) {
+                    compact = true;
+                } else if ("readable".equals(m)) {
+                    compact = false;
+                } else {
+                    err.println("Error: Unsupported mode: " + m + " (expected readable or compact)");
+                    return null;
+                }
             } else if ("--report".equals(arg)) {
                 report = true;
             } else if ("--dry-run".equals(arg)) {
                 dryRun = true;
+            } else if ("--no-session-note".equals(arg)) {
+                sessionNote = false;
+            } else if ("--end-mark".equals(arg)) {
+                endMark = true;
+            } else if ("--max-result-chars".equals(arg) && i + 1 < separatorIdx || arg.startsWith("--max-result-chars=")) {
+                String v = arg.startsWith("--max-result-chars=") ? arg.substring("--max-result-chars=".length()) : args[++i];
+                if (!v.matches("\\d{1,9}")) {
+                    err.println("Error: Invalid number for --max-result-chars: " + v);
+                    return null;
+                }
+                maxResultChars = Integer.parseInt(v);
             } else if ("-h".equals(arg) || "--help".equals(arg) || "help".equals(arg)) {
                 printProxyHelp(err);
                 return null;
@@ -1134,7 +1510,8 @@ public class McpProxy {
         }
 
         return new ProxyConfig(minChars, Collections.unmodifiableSet(exclude), encoding, encodingName, report, dryRun,
-                Collections.unmodifiableList(serverCmd), maxFrameBytes, maxBlockChars, maxPending, pendingTtlMillis);
+                Collections.unmodifiableList(serverCmd), maxFrameBytes, maxBlockChars, maxPending, pendingTtlMillis, compact,
+                sessionNote, endMark, maxResultChars);
     }
 
     public static void printProxyHelp(PrintStream out) {
@@ -1142,11 +1519,17 @@ public class McpProxy {
         out.println("Usage: jdogo mcp proxy [options] -- <server command> [args...]");
         out.println();
         out.println("Options:");
-        out.println("  --min-chars <N>                Smallest JSON text to consider (default: 400)");
+        out.println("  --min-chars <N>                Smallest JSON text to consider (default: 2000)");
         out.println("  --exclude <a,b>                Tool names never rewritten");
+        out.println("  --mode <readable|compact>      readable (default): every value in full, best for models;");
+        out.println("                                 compact: smallest, values as prefixes, differences, dictionaries");
         out.println("  --encoding <o200k_base|cl100k_base> Tokenizer encoding (default: o200k_base)");
         out.println("  --report                       Print tool savings report to stderr on exit");
         out.println("  --dry-run                      Measure and report but forward everything unchanged");
+        out.println("  --no-session-note              Do not add the note about JDogo to the server's instructions");
+        out.println("  --end-mark                     End each table with a line that gives its row count");
+        out.println("  --max-result-chars <N>         Longest text sent for one result; a longer table is cut to its");
+        out.println("                                 first rows and says so (default: 0, no limit)");
         out.println("  --max-frame-bytes <N>          Messages longer than this pass through unparsed (default: 8388608)");
         out.println("  --max-block-chars <N>          Text blocks longer than this are never rewritten (default: 1000000)");
         out.println("  --max-pending <N>              Most tool calls awaiting a response (default: 1024)");
