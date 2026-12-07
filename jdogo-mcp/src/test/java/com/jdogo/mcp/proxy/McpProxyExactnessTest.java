@@ -24,7 +24,14 @@ class McpProxyExactnessTest {
     private static final String JAVA_BIN = ProcessHandle.current().info().command().orElse("java");
 
     private static McpProxy.ProxyState state() {
-        return new McpProxy.ProxyState(McpProxy.ProxyConfig.defaults(List.of()));
+        return new McpProxy.ProxyState(new McpProxy.ProxyConfig(400, Set.of(), EncodingType.O200K_BASE, "o200k_base",
+                false, false, List.of()));
+    }
+
+    @Test
+    void defaultMinimumIsTwoThousandCharacters() {
+        // spec 2.4 rule 3.1: smaller results are left as they came
+        assertThat(McpProxy.ProxyConfig.defaults(List.of()).minChars()).isEqualTo(2000);
     }
 
     private static String rows(String extraField) {

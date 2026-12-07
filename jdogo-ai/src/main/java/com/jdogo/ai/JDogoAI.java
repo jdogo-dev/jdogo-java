@@ -216,7 +216,7 @@ public final class JDogoAI {
             int rows = 0;
             for (int i = 0; i < payload.length(); i++) if (payload.charAt(i) == '\n') rows++;
             String lead = cols.isEmpty() ? "Each row lists" : "Each row starts with " + cols.replace(",", ", ") + " (comma-separated), then lists";
-            return "Data has " + rows + (rows == 1 ? " row" : " rows") + ", one per line after the '@:' header line. " + lead
+            return "Data has " + countText(rows) + ", one per line after the '@:' header line. " + lead
                     + " only the other fields it has, as name=value separated by spaces; a field not listed is missing from that row."
                     + (payload.contains("=~") || payload.contains(",~") ? " '~' is null." : "");
         }
@@ -244,7 +244,7 @@ public final class JDogoAI {
         }
         List<String> cells = new ArrayList<>(), notes = new ArrayList<>();
         boolean nested = describe(specs, cells, notes);
-        String rowsText = rows + (rows == 1 ? " row" : " rows");
+        String rowsText = countText(rows);
         StringBuilder sb = new StringBuilder();
         if (nested) {
             // Live (DeepSeek V4.1 Flash, nested_orders): naming the cells in order cut output tokens 16%
@@ -277,7 +277,25 @@ public final class JDogoAI {
      * value.") replace the abstract 'col$S' line, which live traces showed models puzzling over.
      * Returns true when the header has nested columns.
      */
+    /**
+     * "all N rows (the complete result...)": told only "N rows", a model that cannot count the lines by eye takes the
+     * table for a summary or a cut-off page and fetches again (Qwen3.8 Flash, 5 of 5 fetch runs; agent benchmark).
+     */
+    static String countText(int rows) {
+        return rows < 2 ? rows + (rows == 1 ? " row" : " rows") : "all " + rows + " rows (the complete result; nothing was left out)";
+    }
+
     static boolean describe(List<HeaderSpec> specs, List<String> cells, List<String> notes) {
+        return describe(specs, cells, notes, "", "");
+    }
+
+    /**
+     * Columns of a flattened object are named by their path (head.ref, base.ref), and each list or wrapped object
+     * is described before the lists inside it: bare names made "ref, sha, ref, sha" ambiguous, and inner-first
+     * notes described a nested list before its parent. {@code rel} is the path inside the row or list entry (cell
+     * names), {@code abs} the path from the row (note names).
+     */
+    static boolean describe(List<HeaderSpec> specs, List<String> cells, List<String> notes, String rel, String abs) {
         boolean nested = false;
         for (HeaderSpec s : specs) {
             if (s.constValue != null) {
@@ -288,26 +306,26 @@ public final class JDogoAI {
             }
             if (s.kind == 1 && !s.wrapped) {
                 nested = true;
-                describe(s.sub, cells, notes);
+                describe(s.sub, cells, notes, rel + s.name + ".", abs + s.name + ".");
                 continue;
             }
-            cells.add(s.name.contains(",") ? "\"" + s.name + "\"" : s.name);
-            if (s.kind == 1) {
+            String path = abs + s.name;
+            String name = rel + s.name;
+            cells.add(name.contains(",") ? "\"" + name + "\"" : name);
+            if (s.kind == 1 || s.kind == 2) {
                 nested = true;
                 List<String> sub = new ArrayList<>();
-                describe(s.sub, sub, notes);
-                notes.add(s.name + " is written as (" + String.join(",", sub) + "), left empty when missing.");
-            } else if (s.kind == 2) {
-                nested = true;
-                List<String> sub = new ArrayList<>();
-                describe(s.sub, sub, notes);
-                notes.add(s.name + " is a list in [ ] with one entry per ';'; each entry is "
+                List<String> inner = new ArrayList<>();
+                describe(s.sub, sub, inner, "", path + ".");
+                notes.add(s.kind == 1 ? path + " is written as (" + String.join(",", sub) + "), left empty when missing."
+                        : path + " is a list in [ ] with one entry per ';'; each entry is "
                         + (s.wrapped ? "(" + String.join(",", sub) + ") or ~" : String.join(",", sub)) + ".");
+                for (String n : inner) if (!n.equals(CONST_NOTE) || !notes.contains(n)) notes.add(n);
             } else if (s.prefix != null || s.suffix != null) {
                 // Describe the column, not a task: told to "add" text, some models narrate doing it instead of answering.
                 String what = s.prefix != null && s.suffix != null ? "starts with '" + s.prefix + "' and ends with '" + s.suffix + "'"
                         : s.prefix != null ? "starts with '" + s.prefix + "'" : "ends with '" + s.suffix + "'";
-                notes.add("In column " + s.name + " (header '" + s.raw + "'), every value " + what + "; the rows leave that part out.");
+                notes.add("In column " + path + " (header '" + s.raw + "'), every value " + what + "; the rows leave that part out.");
             }
         }
         return nested;
