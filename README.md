@@ -21,6 +21,7 @@ This is the reference implementation of the format, for Java 17 and newer, with 
 | | Measured |
 |---|---|
 | **Fewer tokens** | −53% prompt tokens against JSON, −30% against TOON 4.4, on 60 production payloads (o200k) |
+| **Smaller on the wire** | 66% fewer bytes than minified JSON on 200 test payloads, 31% fewer after gzip and 21% smaller than Avro after gzip, with no schema to share |
 | **Lossless** | 200 of 200 round trips exact, including 50-digit decimals and 200-bit integers |
 | **Same accuracy, lower cost** | Five current models answered 74 table questions about as well from JDogo as from JSON (364 vs 369 of 370, not a significant difference), with 40% fewer input tokens |
 | **Exact answers** | 250 of 250 counting questions right with `ask()` on five current models, against 222 when the model reads the rows itself |
@@ -195,6 +196,20 @@ val users: List<User> = mapper.decodeList("@id,username,active\n1,alice,true\n2,
 | `jdogo-context`, `jdogo-context-redis` | Context sync (experimental): versioned snapshots, deltas, HMAC-signed envelopes; in-memory and Redis stores |
 | `jdogo-cli` | The `jdogo` command: `compact`, `decode`, `tokens`, `cost`, `diff`, `schema`, `validate`, `benchmark`, `mcp` |
 | `jdogo-bom` | Keeps every JDogo module on the same version |
+
+## Between services
+
+The same text that saves tokens is a compact wire format for APIs, queues and files: two thirds fewer bytes than minified JSON across 200 test payloads, a third fewer after gzip, smaller than Avro after gzip, and no schema for both sides to agree on. Every JDogo SDK, in eleven languages, reads what this one writes.
+
+```xml
+<!-- Spring MVC: controllers stay as they are; Accept: application/jdogo gets JDogo, every other client keeps JSON -->
+<dependency>
+  <groupId>dev.jdogo</groupId>
+  <artifactId>jdogo-spring-boot-starter</artifactId>
+</dependency>
+```
+
+The version comes from the BOM above. For queues and files, `JDogo.encode` and `JDogo.decode`; the streaming reader and writer handle tables too large for memory row by row. Measurements and the rollout: [Service-to-service transfer](https://jdogo.dev/docs/use-transfer).
 
 ## One format, ten languages
 
