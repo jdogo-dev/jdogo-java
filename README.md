@@ -9,12 +9,12 @@
 </p>
 
 <p align="center">
-  <a href="https://central.sonatype.com/namespace/dev.jdogo"><img src="https://img.shields.io/maven-central/v/dev.jdogo/jdogo-core.svg?style=flat-square&label=Maven%20Central&color=2563eb" alt="Maven Central"></a>
-  <a href="https://jdogo.dev/docs/java"><img src="https://img.shields.io/badge/Java-17%2B-e76f00?style=flat-square&logo=openjdk&logoColor=white" alt="Java 17+"></a>
-  <a href="https://jdogo.dev/docs/sdk/kotlin"><img src="https://img.shields.io/badge/Kotlin-2.0%2B-0f172a?style=flat-square" alt="Kotlin 2.0+"></a>
-  <a href="https://github.com/jdogo-dev/jdogo-spec"><img src="https://img.shields.io/badge/spec-2.3.2-0f172a?style=flat-square" alt="Spec 2.3.2"></a>
-  <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981?style=flat-square" alt="Apache-2.0"></a>
-  <a href="https://youtu.be/r4_eN3yPzdk"><img src="https://img.shields.io/badge/YouTube-Watch%20Film%20(1%3A47)-ef4444?style=flat-square&logo=youtube&logoColor=white" alt="Watch Official Film"></a>
+  <a href="https://central.sonatype.com/artifact/dev.jdogo/jdogo-core"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/maven.svg" alt="Maven Central 3.0.1"></a>
+  <a href="https://jdogo.dev/docs/java"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/java-ver.svg" alt="Java 17+ | Kotlin"></a>
+  <a href="https://github.com/jdogo-dev/jdogo-spec"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/spec.svg" alt="Spec 2.3.2"></a>
+  <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/license.svg" alt="Apache-2.0"></a>
+  <a href="https://jdogo.dev/docs/java"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/docs.svg" alt="Docs"></a>
+  <a href="https://youtu.be/r4_eN3yPzdk"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/youtube.svg" alt="Watch Official Film"></a>
 </p>
 
 <p align="center">
