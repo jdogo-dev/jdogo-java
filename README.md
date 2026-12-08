@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://central.sonatype.com/artifact/dev.jdogo/jdogo-core"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/maven.svg" alt="Maven Central 3.0.1"></a>
+  <a href="https://central.sonatype.com/artifact/dev.jdogo/jdogo-core"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/maven.svg" alt="Maven Central 3.0.2"></a>
   <a href="https://jdogo.dev/docs/java"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/java-ver.svg" alt="Java 17+ | Kotlin"></a>
   <a href="https://github.com/jdogo-dev/jdogo-spec"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/spec.svg" alt="Spec 2.3.2"></a>
   <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://raw.githubusercontent.com/jdogo-dev/jdogo/main/docs/images/readme/badges/license.svg" alt="Apache-2.0"></a>
@@ -48,7 +48,7 @@
 
 **Gradle (Kotlin DSL):**
 ```kotlin
-implementation(platform("dev.jdogo:jdogo-bom:3.0.1"))
+implementation(platform("dev.jdogo:jdogo-bom:3.0.2"))
 implementation("dev.jdogo:jdogo-core")
 // Optional: jdogo-ai, jdogo-kotlin, jdogo-spring-boot-starter, jdogo-jackson, jdogo-mcp
 ```
@@ -60,7 +60,7 @@ implementation("dev.jdogo:jdogo-core")
     <dependency>
       <groupId>dev.jdogo</groupId>
       <artifactId>jdogo-bom</artifactId>
-      <version>3.0.1</version>
+      <version>3.0.2</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -167,7 +167,7 @@ Add `dev.jdogo:jdogo-spring-boot-starter` and Spring MVC automatically serves `a
 
 | Artifact | What |
 |---|---|
-| `jdogo-bom` | Keeps all JDogo modules aligned on `3.0.1` |
+| `jdogo-bom` | Keeps all JDogo modules aligned on `3.0.2` |
 | `jdogo-core` | `JDogo` (`encode`, `decode`), `JDogoMapper`, streaming & columnar readers, schemas |
 | `jdogo-ai` | `JDogoAI` (`optimize`, `ask`, `onReceipt`), compute engine, tokenizers |
 | `jdogo-kotlin` | Kotlin 2.0+ extensions (`toJDogo()`, reified `decodeJDogo<T>()`, `suspend ask`) |
