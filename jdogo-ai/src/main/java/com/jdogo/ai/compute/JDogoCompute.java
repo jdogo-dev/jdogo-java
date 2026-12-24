@@ -1175,7 +1175,8 @@ public final class JDogoCompute {
                     if ("count".equals(subAggName)) {
                         score = (double) gRows.size();
                     } else {
-                        List<Double> vals = new ArrayList<>();
+                        List<Number> vals = new ArrayList<>();
+                        boolean finite = true;
                         for (Object r : gRows) {
                             List<Object> rowVals = collectAggregateValues(r, subAggPath, query.cond);
                             for (Object v : rowVals) {
@@ -1183,20 +1184,21 @@ public final class JDogoCompute {
                                     if (!(v instanceof Number) || v instanceof Boolean) {
                                         return ComputeResult.failure("Non-numeric value in " + subAggName + ": " + v);
                                     }
-                                    vals.add(((Number) v).doubleValue());
+                                    vals.add((Number) v);
+                                    if ((v instanceof Double || v instanceof Float) && !Double.isFinite(((Number) v).doubleValue())) finite = false;
                                 }
                             }
                         }
                         if (vals.isEmpty()) {
                             score = "sum".equals(subAggName) ? 0.0 : null;
+                        } else if (!finite) {
+                            double s = 0.0;
+                            for (Number d : vals) s += d.doubleValue();
+                            score = "sum".equals(subAggName) ? s : s / vals.size();
                         } else if ("sum".equals(subAggName)) {
-                            double s = 0.0;
-                            for (double d : vals) s += d;
-                            score = s;
+                            score = asWritten(vals).doubleValue(); // the exact total, rounded once: groups rank by the totals they report
                         } else if ("avg".equals(subAggName)) {
-                            double s = 0.0;
-                            for (double d : vals) s += d;
-                            score = s / vals.size();
+                            score = asWritten(vals).divide(BigDecimal.valueOf(vals.size()), EXACT).doubleValue();
                         }
                     }
 
@@ -1224,11 +1226,11 @@ public final class JDogoCompute {
                     List<GroupScore> ordered = new ArrayList<>(groupScores);
                     ordered.sort(Comparator.comparingDouble((GroupScore x) -> sign * x.score()).thenComparingInt(GroupScore::idx));
                     int n = g.limit();
-                    if (ordered.size() > n && Math.abs(ordered.get(n - 1).score() - ordered.get(n).score()) < 1e-9) {
+                    if (ordered.size() > n && ordered.get(n - 1).score() == ordered.get(n).score()) {
                         double cut = ordered.get(n - 1).score();
                         StringBuilder sb = new StringBuilder();
                         for (GroupScore gs : ordered) {
-                            if (Math.abs(gs.score() - cut) < 1e-9) {
+                            if (gs.score() == cut) {
                                 if (sb.length() > 0) sb.append(", ");
                                 sb.append(gs.key());
                             }
@@ -1254,7 +1256,7 @@ public final class JDogoCompute {
                 double winningScore = groupScores.get(0).score();
                 List<GroupScore> tied = new ArrayList<>();
                 for (GroupScore gs : groupScores) {
-                    if (Math.abs(gs.score() - winningScore) < 1e-9) {
+                    if (gs.score() == winningScore) {
                         tied.add(gs);
                     }
                 }
@@ -1842,10 +1844,10 @@ public final class JDogoCompute {
             nums[i] = n.doubleValue();
             if (!Double.isFinite(nums[i])) throw new NotCheckable("value out of range");
         }
-        if ("sum".equals(agg.name())) return Arrays.stream(nums).sum();
+        if ("sum".equals(agg.name())) return writtenTotal(values).doubleValue();
         if (nums.length == 0) return null;
         return switch (agg.name()) {
-            case "avg" -> Arrays.stream(nums).map(x -> x / nums.length).sum(); // divide first: no overflow
+            case "avg" -> writtenTotal(values).divide(BigDecimal.valueOf(nums.length), MathContext.DECIMAL128).doubleValue();
             case "min" -> Arrays.stream(nums).min().getAsDouble();
             case "max" -> Arrays.stream(nums).max().getAsDouble();
             case "median" -> {
@@ -1856,6 +1858,19 @@ public final class JDogoCompute {
             }
             default -> throw new NotCheckable(agg.name());
         };
+    }
+
+    /** The exact total of the values as written (0.001 + 1e14 - 1e14 is 0.001), kept apart from runCompute's sum. */
+    private static BigDecimal writtenTotal(List<Object> values) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (Object v : values) {
+            BigDecimal d = v instanceof BigDecimal b ? b
+                    : v instanceof BigInteger b ? new BigDecimal(b)
+                    : v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte ? BigDecimal.valueOf(((Number) v).longValue())
+                    : new BigDecimal(Double.toString(((Number) v).doubleValue()));
+            total = total.add(d);
+        }
+        return total;
     }
 
     /** min or max over text: recomputed independently of runCompute. */

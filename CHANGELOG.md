@@ -10,6 +10,7 @@ Fixes in `JDogoCompute` (jdogo-ai, also used by jdogo-mcp): a wrong total can no
 - **The check is exact for whole numbers.** `verifyResult` recounts a sum of whole numbers with `BigInteger`, so a rounded total is a `mismatch`; an exact total given as digits passes.
 - **Out-of-range values fail.** `Infinity` and `NaN` in an aggregate return an error ("Value out of range"). The check reports them as `not checked: value out of range`.
 - `avg` divides the exact total, and `median` takes its midpoint without overflowing.
+- **Group-by ranks exact totals.** `top`/`bottom`/`rank` group by `sum` or `avg` scored each group by adding `double`s, so `1e14 + 0.001 - 1e14` (A) lost to `0.0005` (B); each score is now the exact total (or exact average), rounded once, and ties compare exactly. `verifyResult` recounts decimal sums and averages from the values as written, so a total of `0.001` after cancellation is `passed` and `0` is a `mismatch`.
 - **Spring Boot starter builds against Spring Boot 4.2 / Spring 7.1** (was 3.5.16 / 6.2.19, which have open advisories and no fixed 3.5 or 6.2 release). Spring stays `provided`, so apps keep their own version; CI also tests the starter on Boot 3.5 / Spring 6.2, and Boot 3.5 apps work as before.
 
 Time columns (spec 2.2, `+t` / `+t3`): faster reading, and the option in the CLI and Spring Boot. Every document is written with the same bytes as before, and every value reads back the same.
