@@ -46,4 +46,15 @@ class ExactSumsTest {
         assertThat(JDogoCompute.runCompute("sum(v)", rows(0.1, 0.2), false).value()).isEqualTo(0.3);
         assertThat(JDogoCompute.runCompute("sum(v)", rows(), false).value()).isEqualTo(0.0);
     }
+
+    @Test
+    void groupByRanksExactTotals() {
+        List<Map<String, Object>> data = List.of(
+                Map.of("team", "A", "v", 100000000000000L), Map.of("team", "A", "v", 0.001),
+                Map.of("team", "A", "v", -100000000000000L), Map.of("team", "B", "v", 0.0005));
+        assertThat(JDogoCompute.runCompute("top group by team with sum(v)", data, false).value()).isEqualTo("A");
+        assertThat(JDogoCompute.runCompute("bottom group by team with sum(v)", data, false).value()).isEqualTo("B");
+        assertThat(JDogoCompute.verifyResult("sum(v) where team = \"A\"", data, 0.001)).isEqualTo("passed");
+        assertThat(JDogoCompute.verifyResult("sum(v) where team = \"A\"", data, 0.0)).startsWith("mismatch");
+    }
 }
