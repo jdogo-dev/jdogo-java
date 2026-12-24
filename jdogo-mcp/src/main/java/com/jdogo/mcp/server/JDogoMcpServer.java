@@ -272,6 +272,15 @@ public class JDogoMcpServer {
             p.putObject("ok").put("type", "boolean").put("description", "Whether the computation succeeded");
             p.putObject("value").put("description", "Computed result value (number, boolean, or string)");
             p.putObject("error").put("type", "string").put("description", "Error message if computation failed");
+            p.putObject("matched_rows").put("type", "integer").put("description", "Rows the answer counts");
+            p.putObject("total_rows").put("type", "integer").put("description", "Rows in the table");
+            p.putObject("complete").put("type", "boolean")
+                    .put("description", "False when values were left out, so the answer does not cover the whole table");
+            p.putObject("verified").put("type", "string")
+                    .put("description", "The independent check: passed, mismatch: ..., not checked: ..., or incomplete: <why>");
+            p.putObject("skipped_non_numeric").put("type", "integer").put("description", "Values left out because they are not numbers");
+            p.putObject("added_exactly_from_text").put("type", "integer")
+                    .put("description", "Whole numbers written as text with more than 15 digits, added exactly to the sum");
             computeOutput.putArray("required").add("ok");
         }
         addTool(tools, "jdogo_compute",
@@ -356,13 +365,9 @@ public class JDogoMcpServer {
                     content.put("text", com.jdogo.ai.compute.JDogoCompute.generateSchemaCard(data));
                 }
                 case "jdogo_compute" -> {
-                    Object data = mapper.readValue(arg(args, toolName, "json"), Object.class);
-                    com.jdogo.ai.compute.JDogoCompute.ComputeResult r =
-                            com.jdogo.ai.compute.JDogoCompute.runCompute(arg(args, toolName, "expression"), data);
-                    ObjectNode out = mapper.createObjectNode();
-                    out.put("ok", r.ok());
-                    out.set("value", mapper.valueToTree(r.value()));
-                    if (r.error() != null) out.put("error", r.error());
+                    String expression = arg(args, toolName, "expression");
+                    Object data = ComputeQuery.readJson(arg(args, toolName, "json"));
+                    ObjectNode out = mapper.valueToTree(ComputeQuery.run(expression, data));
                     content.put("text", mapper.writeValueAsString(out));
                     if (supportsStructuredContent()) {
                         structuredContent = out;

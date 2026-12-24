@@ -11,6 +11,14 @@ Fixes in `JDogoCompute` (jdogo-ai, also used by jdogo-mcp): a wrong total can no
 - **Out-of-range values fail.** `Infinity` and `NaN` in an aggregate return an error ("Value out of range"). The check reports them as `not checked: value out of range`.
 - `avg` divides the exact total, and `median` takes its midpoint without overflowing.
 
+The MCP server's `jdogo_compute` tool (jdogo-mcp) never calls an incomplete or wrong answer verified: the same rules as `jdogo_ctx` query in `@jdogo/mcp-proxy` 4.2.0.
+
+- **`complete` and `verified` on every result.** A successful result now carries `matched_rows`, `total_rows`, `complete: true|false` and `verified`, the independent check (`passed`, `mismatch: ...`, `not checked: ...`). Before, it returned only `ok` and `value`, unchecked.
+- **Values that are not numbers are left out and reported.** `sum`, `avg`, `min`, `max` and `median` over a column with values such as `"N/A"` used to fail with "Non-numeric value"; they now answer over the numbers, say how many values were left out (`skipped_non_numeric`, counting only rows the `where` filter matches), and report `complete: false` with `verified: "incomplete: 1 value is not a number and was left out"` instead of `passed`.
+- **Long whole numbers written as text are added exactly.** A `sum` over a column that holds a whole number as text with more than 15 digits (`"9007199254740993"`) adds it exactly (`added_exactly_from_text`) instead of leaving it out; other aggregates leave it out and say so. A code such as `"00042"` is never added.
+- **Out-of-range numbers stay text.** `1e400` (which read as Infinity) and `1e-400` (which read as 0) are kept as written, so they cannot turn into a wrong total; an aggregate leaves them out and reports the answer as incomplete. Whole numbers read exactly (`long`, or `BigInteger` past 64 bits).
+- **Exact sum totals as digits.** A sum past 2^53 is written as its digits (`"9007199254740994"`), not `9.007199254740994E15`. The tool's `outputSchema` lists the new fields.
+
 ## [3.0.2] - 2026-12-08
 
 Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.1.
