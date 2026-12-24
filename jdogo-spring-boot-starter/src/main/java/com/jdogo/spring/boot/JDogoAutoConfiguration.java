@@ -67,7 +67,9 @@ public class JDogoAutoConfiguration {
                 @Override
                 public void extendMessageConverters(List<HttpMessageConverter<?>> converters) {
                     ObjectMapper json = objectMapper.getIfAvailable(() -> new ObjectMapper().findAndRegisterModules());
-                    converters.add(new JDogoHttpMessageConverter(mapper, json, properties.toConfig()));
+                    JDogoHttpMessageConverter converter = new JDogoHttpMessageConverter(mapper, json, properties.toConfig());
+                    converter.setTimeDeltas(properties.isTimeDeltas());
+                    converters.add(converter);
                 }
             };
         }

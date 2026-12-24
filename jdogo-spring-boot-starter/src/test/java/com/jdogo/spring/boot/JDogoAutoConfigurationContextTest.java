@@ -41,6 +41,20 @@ class JDogoAutoConfigurationContextTest {
     }
 
     @Test
+    void timeDeltasPropertyReachesTheConverter() {
+        web.withPropertyValues("jdogo.time-deltas=true").run(ctx -> {
+            List<HttpMessageConverter<?>> converters = new ArrayList<>();
+            ctx.getBeansOfType(WebMvcConfigurer.class).values().forEach(c -> c.extendMessageConverters(converters));
+            assertThat(((JDogoHttpMessageConverter) converters.get(0)).isTimeDeltas()).isTrue();
+        });
+        web.run(ctx -> {
+            List<HttpMessageConverter<?>> converters = new ArrayList<>();
+            ctx.getBeansOfType(WebMvcConfigurer.class).values().forEach(c -> c.extendMessageConverters(converters));
+            assertThat(((JDogoHttpMessageConverter) converters.get(0)).isTimeDeltas()).isFalse();
+        });
+    }
+
+    @Test
     void converterCanBeTurnedOff() {
         web.withPropertyValues("jdogo.http.enabled=false")
                 .run(ctx -> assertThat(ctx).doesNotHaveBean(WebMvcConfigurer.class));

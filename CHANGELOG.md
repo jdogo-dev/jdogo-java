@@ -10,6 +10,15 @@ Fixes in `JDogoCompute` (jdogo-ai, also used by jdogo-mcp): a wrong total can no
 - **The check is exact for whole numbers.** `verifyResult` recounts a sum of whole numbers with `BigInteger`, so a rounded total is a `mismatch`; an exact total given as digits passes.
 - **Out-of-range values fail.** `Infinity` and `NaN` in an aggregate return an error ("Value out of range"). The check reports them as `not checked: value out of range`.
 - `avg` divides the exact total, and `median` takes its midpoint without overflowing.
+- **Spring Boot starter builds against Spring Boot 4.2 / Spring 7.1** (was 3.5.16 / 6.2.19, which have open advisories and no fixed 3.5 or 6.2 release). Spring stays `provided`, so apps keep their own version; CI also tests the starter on Boot 3.5 / Spring 6.2, and Boot 3.5 apps work as before.
+
+Time columns (spec 2.2, `+t` / `+t3`): faster reading, and the option in the CLI and Spring Boot. Every document is written with the same bytes as before, and every value reads back the same.
+
+- **Reading time columns is about twice as fast** (10,000 rows: about 6–11 ms down to 3–4 ms on a loaded 8-core machine, measured interleaved in one JVM). Each cell built its timestamp text with a `StringBuilder` and `Long.toString` for every part; a column now fills one `char[]` and keeps the `YYYY-MM-DDT` part while the day stays the same. Writing parses each timestamp without allocating (`DocTime.value`).
+- The memoized-schema shortcut that time columns used to skip is no longer used by any call (it was taken out in spec 2.3 because it made the output depend on earlier calls), so writing with `timeDeltas` costs no more than writing without it.
+- **`jdogo compact --time-deltas`** writes UTC timestamp columns as `+t` / `+t3` differences; it is refused with `-t` or `-r`.
+- **`jdogo.time-deltas=true`** (Spring Boot) makes `JDogoHttpMessageConverter` write compact responses with time columns (`setTimeDeltas(true)` by hand). Typed responses are written without them. Default off: readers before JDogo 2.3 reject time columns.
+- New benchmark `jdogo-core/src/test/java/com/jdogo/bench/TimeColumnsBench.java` (not run by `mvn test`).
 
 The MCP server's `jdogo_compute` tool (jdogo-mcp) never calls an incomplete or wrong answer verified: the same rules as `jdogo_ctx` query in `@jdogo/mcp-proxy` 4.2.0.
 
