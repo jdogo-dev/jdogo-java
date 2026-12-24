@@ -17,6 +17,7 @@ public class JDogoProperties {
     private long maxPayloadBytes = JDogoConfig.DEFAULT_MAX_PAYLOAD_BYTES;
     private boolean referenceTracking = false;
     private boolean strictTypeValidation = true;
+    private boolean timeDeltas = false;
     private final Http http = new Http();
 
     /** {@code jdogo.http.enabled}: add the JDogo message converter to Spring MVC (default true). */
@@ -48,6 +49,14 @@ public class JDogoProperties {
 
     public boolean isStrictTypeValidation() { return strictTypeValidation; }
     public void setStrictTypeValidation(boolean strictTypeValidation) { this.strictTypeValidation = strictTypeValidation; }
+
+    /**
+     * {@code jdogo.time-deltas}: the HTTP converter writes compact responses with columns of UTC timestamps as
+     * {@code +t} / {@code +t3} differences (spec 2.2; readers before JDogo 2.3 reject them). Default false.
+     * Typed responses ({@code application/jdogo+typed}) are written without them.
+     */
+    public boolean isTimeDeltas() { return timeDeltas; }
+    public void setTimeDeltas(boolean timeDeltas) { this.timeDeltas = timeDeltas; }
 
     public JDogoConfig toConfig() {
         return JDogoConfig.builder()

@@ -77,11 +77,14 @@ public class JDogoCli {
     private static int executeCompact(String[] args, PrintStream out, PrintStream err) throws Exception {
         boolean typed = false;
         boolean readable = false;
+        boolean timeDeltas = false;
         String filePath = null;
 
         for (int i = 1; i < args.length; i++) {
             if (args[i].equals("-t") || args[i].equals("--typed")) {
                 typed = true;
+            } else if (args[i].equals("--time-deltas")) {
+                timeDeltas = true;
             } else if (args[i].equals("-r") || args[i].equals("--readable")) {
                 readable = true;
             } else if (filePath == null) {
@@ -89,9 +92,18 @@ public class JDogoCli {
             }
         }
 
+        if (timeDeltas && (typed || readable)) {
+            err.println("Error: --time-deltas works with compact output only");
+            return 1;
+        }
         String input = readInput(filePath);
         Object data = jsonMapper.readValue(input, Object.class);
 
+        if (timeDeltas) {
+            // Spec 2.2: columns of UTC timestamps as '+t' / '+t3' differences (readers before JDogo 2.3 reject them).
+            out.println(com.jdogo.JDogo.encode(data, new com.jdogo.JDogo.EncodeOptions(com.jdogo.JDogo.Mode.COMPACT, true)));
+            return 0;
+        }
         if (readable) {
             // Full key names and values, no deltas, prefixes or ditto marks; `jdogo decode` reads it back.
             out.println(com.jdogo.core.doc.DocCodec.encodeLegibleKeys(data));
@@ -461,6 +473,7 @@ public class JDogoCli {
         out.println();
         out.println("Commands:");
         out.println("  compact [-t|--typed] <file|->   Convert JSON input into JDogo compact/typed format");
+        out.println("    --time-deltas                 Compact only: write UTC timestamp columns as +t / +t3 differences");
         out.println("          [-r|--readable]          Readable JDogo: full keys and values, no deltas or ditto marks");
         out.println("  decode <file|->                 Decode JDogo format back into standard JSON");
         out.println("  tokens <file|->                 Analyze token savings and compression ratio");
