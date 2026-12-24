@@ -2,7 +2,9 @@
 
 All notable changes to the Java implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec); the website and playground in [jdogo](https://github.com/jdogo-dev/jdogo).
 
-## [Unreleased]
+## [3.1.0] - 2026-12-24
+
+All 11 JDogo SDKs are released together as 3.1.0, on jdogo-spec `471a217` (218 shared compute cases).
 
 Fixes in `JDogoCompute` (jdogo-ai, also used by jdogo-mcp): a wrong total can no longer pass the independent check. The same rules as jdogo-js 3.0.3, checked by the new exact-sum cases in `spec/fixtures/compute_vectors.json`.
 
