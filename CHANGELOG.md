@@ -2,6 +2,16 @@
 
 All notable changes to the Java implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec); the website and playground in [jdogo](https://github.com/jdogo-dev/jdogo).
 
+## [Unreleased]
+
+Fixes in `JDogoCompute` (jdogo-ai, also used by jdogo-mcp): a wrong total can no longer pass the independent check. The same rules as jdogo-js 3.0.3, checked by the new exact-sum cases in `spec/fixtures/compute_vectors.json`.
+
+- **Exact sums.** `sum` added `double`s, so eleven times `999999999999999` gave `1.0999999999999988E16`, and `verifyResult` added the same way and said `passed`. Each value is now added as the decimal it is written as (`BigDecimal`), so whole totals past 2^53 and `long` values past 2^53 stay exact, and `0.1 + 0.2` is `0.3`. A total a `double` holds exactly is still a `Double`; any other total is its decimal digits in a `String` (`"10999999999999989"`).
+- **The check is exact for whole numbers.** `verifyResult` recounts a sum of whole numbers with `BigInteger`, so a rounded total is a `mismatch`; an exact total given as digits passes.
+- **Out-of-range values fail.** `Infinity` and `NaN` in an aggregate return an error ("Value out of range"). The check reports them as `not checked: value out of range`.
+- `avg` divides the exact total, and `median` takes its midpoint without overflowing.
+- **Spring Boot starter builds against Spring Boot 4.2 / Spring 7.1** (was 3.5.16 / 6.2.19, which have open advisories and no fixed 3.5 or 6.2 release). Spring stays `provided`, so apps keep their own version; CI also tests the starter on Boot 3.5 / Spring 6.2, and Boot 3.5 apps work as before.
+
 ## [3.0.2] - 2026-12-08
 
 Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.1.

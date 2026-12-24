@@ -36,5 +36,10 @@ jobs:
           cache: maven
       - name: Build and test
         run: mvn -B verify
+      # The starter builds against Spring Boot 4 (Spring is "provided": apps bring their own).
+      # Run its tests on Boot 3.5 against the classes built above (maven.main.skip), the bytes
+      # that ship; the versions are given here, not in the pom.
+      - name: Spring Boot starter on Boot 3.5
+        run: mvn -B -pl jdogo-spring-boot-starter verify -Dmaven.main.skip=true -Dspring-boot.version=3.5.16 -Dspring.version=6.2.19
       - name: CLI
         run: java -jar jdogo-cli/target/jdogo-cli-*[0-9T].jar --help

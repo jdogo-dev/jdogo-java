@@ -37,7 +37,12 @@ class ComputeVectorsTest {
                     assertThat(res.ok()).as("ok on " + name).isEqualTo(exp.get("ok"));
                     if (Boolean.TRUE.equals(exp.get("ok"))) {
                         Object want = exp.get("value");
-                        if (want == null) assertThat(res.value()).as(name).isNull();
+                        if (exp.get("exact_value") != null) {
+                            // the result must equal these decimal digits exactly (a Double, or digits in a String)
+                            Object got = res.value();
+                            java.math.BigDecimal gotDec = got instanceof Double d ? new java.math.BigDecimal(Double.toString(d)) : new java.math.BigDecimal(String.valueOf(got));
+                            assertThat(gotDec.compareTo(new java.math.BigDecimal((String) exp.get("exact_value")))).as(name + " exact value, got " + got).isZero();
+                        } else if (want == null) assertThat(res.value()).as(name).isNull();
                         else if (want instanceof Number w) assertThat(((Number) res.value()).doubleValue()).as(name).isCloseTo(w.doubleValue(), within(1e-4));
                         else if (!(want instanceof List) && !(want instanceof Map)) assertThat(res.value()).as(name).isEqualTo(want);
                     } else if (exp.get("error_contains") != null) {
