@@ -201,4 +201,23 @@ class JDogoCliTest {
         org.junit.jupiter.api.Assertions.assertEquals(1, JDogoCli.run(new String[]{"cost", f.toString()}, new java.io.PrintStream(new java.io.ByteArrayOutputStream()), new java.io.PrintStream(e2)));
         org.junit.jupiter.api.Assertions.assertTrue(e2.toString().contains("--price-in"));
     }
+
+    @Test
+    void compactTimeDeltasWritesTimeColumns() throws Exception {
+        Path jsonFile = tempDir.resolve("times.json");
+        Files.writeString(jsonFile, "[{\"k\":1,\"ts\":\"2026-11-01T08:05:51Z\"},{\"k\":2,\"ts\":\"2026-11-01T08:09:50Z\"}]");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        assertThat(JDogoCli.run(new String[]{"compact", jsonFile.toString(), "--time-deltas"}, new PrintStream(out), new PrintStream(err))).isEqualTo(0);
+        // The same bytes as the spec example (time_vectors.json) and every other SDK.
+        assertThat(out.toString().trim()).isEqualTo("@k,ts+t\n1,1793520351\n2,239");
+
+        ByteArrayOutputStream plain = new ByteArrayOutputStream();
+        assertThat(JDogoCli.run(new String[]{"compact", jsonFile.toString()}, new PrintStream(plain), new PrintStream(err))).isEqualTo(0);
+        assertThat(plain.toString()).doesNotContain("+t");
+
+        ByteArrayOutputStream typedErr = new ByteArrayOutputStream();
+        assertThat(JDogoCli.run(new String[]{"compact", "-t", "--time-deltas", jsonFile.toString()}, new PrintStream(new ByteArrayOutputStream()), new PrintStream(typedErr))).isEqualTo(1);
+        assertThat(typedErr.toString()).contains("--time-deltas");
+    }
 }

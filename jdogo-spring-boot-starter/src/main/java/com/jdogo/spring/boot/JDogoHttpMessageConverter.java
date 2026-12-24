@@ -42,6 +42,7 @@ public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConvert
     private final JDogoMapper mapper;
     private final ObjectMapper objectMapper;
     private final JDogoConfig limits;
+    private volatile boolean timeDeltas;
 
     public JDogoHttpMessageConverter() {
         this(JDogoCoreMapper.create());
@@ -73,6 +74,26 @@ public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConvert
 
     public JDogoMapper getMapper() {
         return mapper;
+    }
+
+    /** Whether compact responses write columns of UTC timestamps as {@code +t} / {@code +t3} differences. */
+    public boolean isTimeDeltas() {
+        return timeDeltas;
+    }
+
+    /**
+     * Spec 2.2 time columns for compact responses ({@code jdogo.time-deltas}); readers before JDogo 2.3 reject
+     * them. Typed responses are written without them. Default false.
+     */
+    public void setTimeDeltas(boolean timeDeltas) {
+        this.timeDeltas = timeDeltas;
+    }
+
+    /** The response text: the compact document, or the typed marker and the document without time columns. */
+    private String encodeBody(Object value, boolean typed) {
+        Object tree = objectMapper.convertValue(value, Object.class);
+        if (typed) return TYPED_MARKER + DocCodec.encode(tree);
+        return timeDeltas ? DocCodec.encode(tree, new DocCodec.EncodeOptions(true)) : DocCodec.encode(tree);
     }
 
     @Override
@@ -127,15 +148,13 @@ public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConvert
     @Override
     protected void writeInternal(Object value, Type type, HttpOutputMessage outputMessage)
             throws IOException, HttpMessageNotWritableException {
+        MediaType contentType = outputMessage.getHeaders().getContentType();
+        boolean typed = contentType != null && contentType.isCompatibleWith(MediaType.parseMediaType(MEDIA_TYPE_TYPED));
         String text;
         try {
-            text = DocCodec.encode(objectMapper.convertValue(value, Object.class));
+            text = encodeBody(value, typed);
         } catch (RuntimeException e) {
             throw new HttpMessageNotWritableException("Could not write JDogo: " + e.getMessage(), e);
-        }
-        MediaType contentType = outputMessage.getHeaders().getContentType();
-        if (contentType != null && contentType.isCompatibleWith(MediaType.parseMediaType(MEDIA_TYPE_TYPED))) {
-            text = TYPED_MARKER + text;
         }
         outputMessage.getBody().write(text.getBytes(StandardCharsets.UTF_8));
     }
@@ -166,10 +185,7 @@ public class JDogoHttpMessageConverter extends AbstractGenericHttpMessageConvert
     }
 
     public void write(Object t, String contentType, OutputStream outputStream) throws IOException {
-        String text = DocCodec.encode(objectMapper.convertValue(t, Object.class));
-        if (contentType != null && contentType.startsWith(MEDIA_TYPE_TYPED)) {
-            text = TYPED_MARKER + text;
-        }
+        String text = encodeBody(t, contentType != null && contentType.startsWith(MEDIA_TYPE_TYPED));
         outputStream.write(text.getBytes(StandardCharsets.UTF_8));
     }
 }

@@ -162,6 +162,8 @@ public final class DocCodec {
         boolean delta;
         /** TIME columns: {@link DocTime#SECONDS} ({@code +t}) or {@link DocTime#MILLIS} ({@code +t3}). */
         int timeUnit;
+        /** TIME columns, while decoding: reuses the date text of the previous cell. */
+        DocTime.ColumnFormatter timeFormatter;
         long prev;
         Object prevVal;
         /** Copy sizes (spec 2.3.2 rule 8.1): the text as written of the constant, each dictionary entry, the prefix
@@ -302,7 +304,7 @@ public final class DocCodec {
     public static String encode(Object v, EncodeOptions options) {
         if (options == null || !options.timeDeltas()) return encode(v);
         checkDepth(v);
-        // The memoized-schema fast path is skipped: its cached schemas never hold time columns.
+        // The same path as encode(Object): no call uses the memoized-schema shortcut any more (see encodeUnchecked).
         Opts first = new Opts(true, true, true);
         first.timeDeltas = true;
         String best = encodeWith(v, first);
@@ -1245,8 +1247,7 @@ public final class DocCodec {
                 for (int r = sampleRows; r < nMaps; r++) {
                     Map<?, ?> m = maps.get(r);
                     Object v = cellAt(m, k, kName);
-                    long[] t = v instanceof String s ? DocTime.parse(s) : null;
-                    if (t == null || t[0] != f.timeUnit) {
+                    if (!(v instanceof String s) || DocTime.value(s, f.timeUnit) == DocTime.NOT_TIME) {
                         f.kind = ANY;
                         break;
                     }
@@ -2211,7 +2212,7 @@ public final class DocCodec {
                 f.prev = cur;
             }
             case TIME -> {
-                long cur = DocTime.parse((String) v)[1]; // checked when the column form was chosen
+                long cur = DocTime.value((String) v, f.timeUnit); // checked when the column form was chosen
                 sb.append(cur - f.prev);
                 f.prev = cur;
             }
@@ -3020,7 +3021,8 @@ public final class DocCodec {
                 if (atStop(c, inWrap)) return ABSENT;
                 long d = readLong(c);
                 long cur = addDelta(c, f.prev, d);
-                String text = DocTime.format(f.timeUnit, cur);
+                if (f.timeFormatter == null) f.timeFormatter = new DocTime.ColumnFormatter();
+                String text = f.timeFormatter.format(f.timeUnit, cur);
                 if (text == null) throw c.err("timestamp out of range");
                 f.prev = cur;
                 return text;
