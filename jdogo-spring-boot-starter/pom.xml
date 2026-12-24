@@ -16,8 +16,10 @@
     <description>Spring Boot auto-configuration, configuration properties, and HttpMessageConverter for JDogo</description>
 
     <properties>
-        <spring-boot.version>3.5.16</spring-boot.version>
-        <spring.version>6.2.19</spring.version>
+        <!-- Build baseline only: Spring is "provided", so apps use their own version. CI also tests
+             Boot 3.5 / Spring 6.2 (see .github/workflows/ci.yml). -->
+        <spring-boot.version>4.2.1</spring-boot.version>
+        <spring.version>7.1.1</spring.version>
     </properties>
 
     <dependencies>
