@@ -35,7 +35,9 @@ jobs:
           distribution: temurin
           cache: maven
       - name: Build and test
-        run: mvn -B verify
+        # install, not verify: the Boot 3.5 step below resolves this build's jdogo-core from the local repository
+        # (a new version is not on Maven Central until it is released)
+        run: mvn -B install
       # The starter builds against Spring Boot 4 (Spring is "provided": apps bring their own).
       # Run its tests on Boot 3.5 against the classes built above (maven.main.skip), the bytes
       # that ship; the versions are given here, not in the pom.
