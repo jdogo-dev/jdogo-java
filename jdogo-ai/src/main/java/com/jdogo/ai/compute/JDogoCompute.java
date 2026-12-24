@@ -1,5 +1,8 @@
 package com.jdogo.ai.compute;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.MathContext;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1274,6 +1277,7 @@ public final class JDogoCompute {
             }
 
             List<Double> values = new ArrayList<>();
+            List<Number> raw = new ArrayList<>();   // the values as given, for exact sums
             List<String> texts = new ArrayList<>();
             boolean minMax = "min".equals(aggName) || "max".equals(aggName);
             for (Object r : matchingRows) {
@@ -1288,6 +1292,7 @@ public final class JDogoCompute {
                             return ComputeResult.failure("Non-numeric value in " + aggName + ": " + v);
                         }
                         values.add(((Number) v).doubleValue());
+                        raw.add((Number) v);
                     }
                 }
             }
@@ -1297,16 +1302,19 @@ public final class JDogoCompute {
                 return ComputeResult.success(pick, matchedRows, rowRefs, rowRefsCapped);
             }
 
+            for (Number n : raw) {
+                if ((n instanceof Double || n instanceof Float) && !Double.isFinite(n.doubleValue())) {
+                    return ComputeResult.failure("Value out of range in " + aggName + ": a value is not a finite number");
+                }
+            }
             if ("sum".equals(aggName)) {
-                double sum = 0.0;
-                for (double d : values) sum += d;
-                return ComputeResult.success(sum, matchedRows, rowRefs, rowRefsCapped);
+                return ComputeResult.success(exactSum(raw), matchedRows, rowRefs, rowRefsCapped);
             }
             if ("avg".equals(aggName)) {
                 if (values.isEmpty()) return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
-                double sum = 0.0;
-                for (double d : values) sum += d;
-                return ComputeResult.success(sum / values.size(), matchedRows, rowRefs, rowRefsCapped);
+                double avg = asWritten(raw).divide(BigDecimal.valueOf(raw.size()), EXACT).doubleValue();
+                if (!Double.isFinite(avg)) return ComputeResult.failure("Value out of range in avg: the result is not a finite number");
+                return ComputeResult.success(avg, matchedRows, rowRefs, rowRefsCapped);
             }
             if ("min".equals(aggName)) {
                 if (values.isEmpty()) return ComputeResult.success(null, matchedRows, rowRefs, rowRefsCapped);
@@ -1325,7 +1333,7 @@ public final class JDogoCompute {
                 List<Double> ordered = new ArrayList<>(values);
                 Collections.sort(ordered);
                 int mid = ordered.size() / 2;
-                return ComputeResult.success(ordered.size() % 2 == 1 ? ordered.get(mid) : (ordered.get(mid - 1) + ordered.get(mid)) / 2, matchedRows, rowRefs, rowRefsCapped);
+                return ComputeResult.success(ordered.size() % 2 == 1 ? ordered.get(mid) : ordered.get(mid - 1) / 2 + ordered.get(mid) / 2, matchedRows, rowRefs, rowRefsCapped);
             }
 
             return ComputeResult.failure("Unknown aggregate: " + aggName);
@@ -1674,6 +1682,68 @@ public final class JDogoCompute {
     // exactly (nested paths, list fields, group-by, values of mixed types) is "not checked", never "passed".
     // ---------------------------------------------------------------------------------------------
 
+    private static final MathContext EXACT = new MathContext(60);
+
+    /** A number as the decimal it prints as: 0.1 is 0.1, and 1e308 is 10^308 (not the double's binary value). */
+    private static BigDecimal asWritten(Number n) {
+        if (n instanceof BigDecimal b) return b;
+        if (n instanceof BigInteger b) return new BigDecimal(b);
+        if (n instanceof Long || n instanceof Integer || n instanceof Short || n instanceof Byte) return BigDecimal.valueOf(n.longValue());
+        return new BigDecimal(Double.toString(n.doubleValue()));
+    }
+
+    private static BigDecimal asWritten(List<Number> values) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (Number n : values) total = total.add(asWritten(n));
+        return total;
+    }
+
+    /**
+     * Sum without floating-point drift: each value is added as the decimal it prints as, so 0.1 + 0.2 is 0.3 and
+     * whole totals past 2^53 stay exact. The result is a Double when a double holds it exactly, otherwise its decimal
+     * digits as a String (for example "10999999999999989"), the same rule as the other SDKs.
+     */
+    static Object exactSum(List<Number> values) {
+        BigDecimal total = asWritten(values);
+        double d = total.doubleValue();
+        if (Double.isFinite(d) && new BigDecimal(Double.toString(d)).compareTo(total) == 0) return d;
+        String text = total.stripTrailingZeros().toPlainString();
+        return text.equals("-0") ? "0" : text;
+    }
+
+    private static final Pattern WHOLE_TEXT = Pattern.compile("-?\\d+");
+    private static final Pattern DECIMAL_TEXT = Pattern.compile("-?\\d+(\\.\\d+)?");
+
+    /** A whole-number result as an exact integer (a double as the integer it prints as), or null. */
+    private static BigInteger wholeOf(Object v) {
+        if (v instanceof String t) return WHOLE_TEXT.matcher(t).matches() ? new BigInteger(t) : null;
+        if (v instanceof BigInteger b) return b;
+        if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte) return BigInteger.valueOf(((Number) v).longValue());
+        if (v instanceof Number n && !(v instanceof Boolean)) {
+            double d = n.doubleValue();
+            if (!Double.isFinite(d) || d != Math.rint(d)) return null;
+            return new BigDecimal(Double.toString(d)).toBigIntegerExact();
+        }
+        return null;
+    }
+
+    /** sum(col) over whole numbers only, recounted exactly; null when some value is not a whole number. */
+    private static BigInteger wholeSum(Query q, List<?> rows) {
+        if (!(q.agg() instanceof Agg agg) || !"sum".equals(agg.name())) return null;
+        BigInteger total = BigInteger.ZERO;
+        for (Object r : rows) {
+            if (q.cond() != null && !holds(q.cond(), r)) continue;
+            Object v = flat(r, agg.path());
+            if (v == null) continue;
+            if (!(v instanceof Number) || v instanceof Boolean) throw new NotCheckable("non-numeric values");
+            if (v instanceof Double d && !Double.isFinite(d)) throw new NotCheckable("value out of range");
+            BigInteger w = wholeOf(v);
+            if (w == null) return null;
+            total = total.add(w);
+        }
+        return total;
+    }
+
     private static final class NotCheckable extends RuntimeException {
         NotCheckable(String reason) { super(reason, null, false, false); }
     }
@@ -1770,18 +1840,19 @@ public final class JDogoCompute {
         for (int i = 0; i < nums.length; i++) {
             if (!(values.get(i) instanceof Number n) || values.get(i) instanceof Boolean) throw new NotCheckable("non-numeric values");
             nums[i] = n.doubleValue();
+            if (!Double.isFinite(nums[i])) throw new NotCheckable("value out of range");
         }
         if ("sum".equals(agg.name())) return Arrays.stream(nums).sum();
         if (nums.length == 0) return null;
         return switch (agg.name()) {
-            case "avg" -> Arrays.stream(nums).sum() / nums.length;
+            case "avg" -> Arrays.stream(nums).map(x -> x / nums.length).sum(); // divide first: no overflow
             case "min" -> Arrays.stream(nums).min().getAsDouble();
             case "max" -> Arrays.stream(nums).max().getAsDouble();
             case "median" -> {
                 double[] s = nums.clone();
                 Arrays.sort(s);
                 int m = s.length / 2;
-                yield s.length % 2 == 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+                yield s.length % 2 == 1 ? s[m] : s[m - 1] / 2 + s[m] / 2;
             }
             default -> throw new NotCheckable(agg.name());
         };
@@ -1815,7 +1886,16 @@ public final class JDogoCompute {
             List<?> rows = data instanceof List<?> l ? l : data instanceof Map<?, ?> m ? List.of(m) : null;
             if (rows == null) return "not checked: data is not a list of records";
             Query q = resolveQuery(parseExpression(expr), rows);
-            if (value instanceof String text) return verifyText(q, rows, text);
+            // a sum of whole numbers is recounted exactly, so a total past 2^53 cannot agree with a rounded one
+            BigInteger whole = wholeSum(q, rows);
+            if (whole != null) {
+                BigInteger got = wholeOf(value);
+                return whole.equals(got) ? "passed" : "mismatch: compute=" + value + ", recount=" + whole;
+            }
+            if (value instanceof String text) {
+                if (!DECIMAL_TEXT.matcher(text).matches()) return verifyText(q, rows, text);
+                value = Double.parseDouble(text); // an exact decimal total: compared within tolerance below
+            }
             expected = recompute(q, rows);
         } catch (NotCheckable e) {
             return "not checked: " + e.getMessage();
