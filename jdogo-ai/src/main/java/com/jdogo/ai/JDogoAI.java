@@ -55,7 +55,7 @@ public final class JDogoAI {
     private static final Pattern NOT_COUNT = Pattern.compile("\\b(?:phone|account|order|serial|tracking|reference|invoice|version|"
             + "street|house|room|seat|model|part|id)\\s+number\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern ALREADY_LISTS = Pattern.compile("\\b(?:list|enumerate|which|ids?)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern TRAILING = Pattern.compile("\\s*(?:respond|reply|answer)\\s+with\\s+only\\b[^.?!]*[.?!]?\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRAILING = Pattern.compile("(?:respond|reply|answer)\\s+with\\s+only\\b[^.?!]*(?:[.?!]\\s*)?$", Pattern.CASE_INSENSITIVE);
 
     @com.jdogo.api.Beta
     public static boolean isCountQuestion(String q) {
