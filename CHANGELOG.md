@@ -4,6 +4,7 @@ All notable changes to the Java implementation. The format itself is versioned i
 
 ## Unreleased
 
+- **`jdogo-cli` jar: third-party notices kept.** The jar bundles Jackson, SLF4J and JTokkit. It now carries `META-INF/THIRD-PARTY-NOTICES.txt` (with JTokkit's MIT licence, which its own jar does not include), and the NOTICE files of the Jackson modules are merged instead of one overwriting the others (Apache License 2.0 section 4(d)).
 - **`JDogoAI.ground()` (count grounding in `formatQueryPrompt` and `ask()`) no longer slows down on long questions.** The pattern that strips a trailing "respond with only ..." backtracked on long runs of whitespace (Python: 12 s on 20,000 spaces). The new pattern gives the same result on every input; the same change is in the TypeScript SDK, where 300,000 random questions were compared and none differ.
 
 ## [3.1.1] - 2026-12-25
