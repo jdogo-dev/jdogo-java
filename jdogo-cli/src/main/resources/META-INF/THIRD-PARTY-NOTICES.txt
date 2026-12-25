@@ -1,0 +1,29 @@
+jdogo-cli bundles the following third-party libraries. Their exact versions are in META-INF/maven/*/pom.properties
+inside this jar. JDogo itself is licensed under the Apache License 2.0 (META-INF/LICENSE).
+
+Jackson (jackson-core, jackson-databind, jackson-annotations) - https://github.com/FasterXML/jackson
+  Apache License 2.0 (META-INF/LICENSE). Its NOTICE is kept in META-INF/NOTICE. jackson-core includes
+  FastDoubleParser and Schubfach; their licences are in META-INF/FastDoubleParser-LICENSE,
+  META-INF/FastDoubleParser-ThirdParty-LICENSE and META-INF/Schubfach-LICENSE.
+
+SLF4J API (slf4j-api) - https://www.slf4j.org
+  MIT License, Copyright (c) 2004-2023 QOS.ch. Full text in META-INF/LICENSE.txt.
+
+JTokkit (jtokkit) - https://github.com/knuddelsgmbh/jtokkit
+
+  MIT License
+
+  Copyright (c) 2023 Knuddels, Philip Müller
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+  the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+  WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+  OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
